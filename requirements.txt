@@ -1,0 +1,2 @@
+# Only make_workflow.py needs this; patch_engine.py uses the standard library.
+PyYAML==6.0.5
