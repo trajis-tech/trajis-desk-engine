@@ -21,6 +21,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import winreg
@@ -108,8 +109,11 @@ def powershell(command: str) -> str:
 
 
 def engine(*args: str, exe: Path = EXE, timeout: float = 120) -> str:
-    r = subprocess.run([exe, *args], capture_output=True, text=True, errors="replace", timeout=timeout)
-    return r.stdout.strip()
+    # Not a pipe: the background programs that it starts would keep a pipe open forever.
+    with tempfile.TemporaryFile() as output:
+        subprocess.run([exe, *args], stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, timeout=timeout)
+        output.seek(0)
+        return output.read().decode(errors="replace").strip()
 
 
 def screenshot(path: Path) -> None:
