@@ -1,4 +1,5 @@
 name: Engine smoke test
+run-name: Smoke test of build ${{ inputs.run_id }}
 # Installs a finished "Trajis Windows build" on a clean machine and opens a remote session to it.
 on:
   workflow_dispatch:
