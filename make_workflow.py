@@ -42,6 +42,20 @@ UNZIP_STEP = {
     ),
 }
 
+# Upstream adds two prebuilt files for printing to a remote printer. Their source is not in
+# the RustDesk repository, and printer_driver_adapter.dll ends the program as soon as custom.txt
+# is signed with another key than RustDesk's own. The engine works without them.
+NO_PRINTER_STEP = {
+    "name": "Leave out the prebuilt printer files",
+    "shell": "bash",
+    "run": (
+        "mkdir left-out\n"
+        "for item in printer_driver_adapter.dll drivers; do\n"
+        '  if [ -e "rustdesk/$item" ]; then mv "rustdesk/$item" left-out/; fi\n'
+        "done\n"
+    ),
+}
+
 
 class WorkflowError(RuntimeError):
     pass
@@ -99,7 +113,8 @@ def generate(upstream_text: str) -> str:
     names = [step.get("name") for step in windows["steps"]]
     if names.count(LAST_STEP) != 1:
         raise WorkflowError(f"{WINDOWS}: expected one step named {LAST_STEP!r}")
-    windows["steps"] = windows["steps"][: names.index(LAST_STEP) + 1]
+    last = names.index(LAST_STEP)
+    windows["steps"] = [*windows["steps"][:last], NO_PRINTER_STEP, windows["steps"][last]]
     if UNZIP_STEP["name"] not in names:
         windows["steps"].insert(0, UNZIP_STEP)
 

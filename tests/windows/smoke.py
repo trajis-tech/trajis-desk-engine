@@ -29,8 +29,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent / "tools"))
+
+import make_placeholder_icons  # noqa: E402
+
 APP = "TrajisDesk"
 INSTALLED = Path(os.environ["ProgramFiles"]) / APP
+ASSETS = "data/flutter_assets/assets"
 EXE = INSTALLED / f"{APP}.exe"
 API_A, API_B, DIRECT_PORT = 21121, 21122, 21200
 
@@ -169,6 +174,8 @@ def portable(build: Path, folder: Path, config: Path | str) -> Path:
     """A package. The installer copies this folder and expects the program under the name in the config."""
     shutil.copytree(build, folder)
     (folder / "rustdesk.exe").rename(folder / f"{APP}.exe")
+    (folder / ASSETS / "icon.png").write_bytes(make_placeholder_icons.as_png(make_placeholder_icons.render(256)))
+    shutil.copyfile(HERE.parent.parent / "assets/app.ico", folder / ASSETS / "icon.ico")
     target = folder / "custom.txt"
     if isinstance(config, Path):
         shutil.copyfile(config, target)
@@ -196,28 +203,36 @@ def run(build: Path, server: Path, out: Path) -> None:
     shutil.copytree(server, hbbs_dir)
     log = (out / "hbbs.log").open("w")
     for program in (["hbbs.exe", "-r", "127.0.0.1"], ["hbbr.exe"]):
-        subprocess.Popen([hbbs_dir / program[0], *program[1:]], cwd=hbbs_dir, stdout=log, stderr=log)
+        env = os.environ | {"DB_URL": str(hbbs_dir / "db_v2.sqlite3")}
+        subprocess.Popen([hbbs_dir / program[0], *program[1:]], cwd=hbbs_dir, env=env, stdout=log, stderr=log)
     public_key = wait_for(lambda: (hbbs_dir / "id_ed25519.pub").is_file() and (hbbs_dir / "id_ed25519.pub").read_text(), 30)
     check("official ID server started", public_key)
 
-    # A changed config must not be accepted: the name in it stays without effect.
+    # A changed config must not be accepted. The engine keeps its data under the name it accepted.
     raw = bytearray(base64.b64decode(config_a.read_text()))
     raw = raw.replace(b"TrajisDesk", b"TamperDesk")
     tampered = portable(build, work / "tampered", base64.b64encode(raw).decode())
-    process = subprocess.Popen([tampered])
-    title = wait_for(lambda: window_titles(APP), 60)
-    if not check("changed config is ignored", title and "TamperDesk" not in title and APP not in title, title):
-        print("exit code:", process.poll(), "windows:", powershell("(Get-Process | Where-Object MainWindowTitle).MainWindowTitle"))
-        screenshot(out / "changed-config.png")
-    powershell(f"Get-Process {APP} -ErrorAction SilentlyContinue | Stop-Process -Force")
-    process.wait(30)
+    engine("--get-id", exe=tampered)
+    used = [name for name in ("TamperDesk", APP, "RustDesk") if (Path(os.environ["APPDATA"]) / name / "log/get-id").is_dir()]
+    check("changed config is ignored", used == ["RustDesk"], used)
+
+    # The ID server asks RustDesk for new versions when it starts. From here on only the engine can.
+    powershell("Clear-DnsClientCache")
 
     # Install
     first = portable(build, work / "first", config_a)
     engine("--silent-install", "printer=0", exe=first, timeout=300)
     if not check("installs under our name", running(), f"service {service_state()}"):
         raise RuntimeError("nothing to test")
+    first_server = processes("--server")
+    time.sleep(10)
+    check("keeps running", first_server and first_server == processes("--server"), first_server)
     check("signed config is installed", (INSTALLED / "custom.txt").read_text() == config_a.read_text())
+    shown = powershell(
+        "Get-ItemProperty HKLM:/SOFTWARE/Microsoft/Windows/CurrentVersion/Uninstall/*"
+        f" | Where-Object PSChildName -eq '{APP}' | Select-Object -ExpandProperty DisplayIcon"
+    )
+    check("our icon is used", Path(shown) == INSTALLED / ASSETS / "icon.ico" and Path(shown).is_file(), shown)
     try:
         with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{APP.lower()}\shell\open\command") as key:
             command = winreg.QueryValue(key, None)
@@ -253,7 +268,7 @@ def run(build: Path, server: Path, out: Path) -> None:
     # A real remote session to this machine, opened the way the web page does it
     password = secrets.token_urlsafe(12)
     check("password can be set", engine("--password", password) == "Done!")
-    listening = f"(Get-NetTCPConnection -State Listen -LocalPort {DIRECT_PORT} -ErrorAction SilentlyContinue).Count"
+    listening = f"@(Get-NetTCPConnection -State Listen -LocalPort {DIRECT_PORT} -ErrorAction SilentlyContinue).Count"
     check("accepts direct connections", wait_for(lambda: powershell(listening) not in ("", "0"), 60))
     os.startfile(f"{APP.lower()}://connect/127.0.0.1:{DIRECT_PORT}?password={password}")
     opened = wait_for(lambda: seen("/api/audit/conn", action="new"), 90)
@@ -275,6 +290,15 @@ def run(build: Path, server: Path, out: Path) -> None:
     check("server can close the connection", closed, closed and closed["body"])
     close_connections.clear()
     check("and is gone from it afterwards", wait_for(lambda: not processes("--cm"), 90))
+
+    # A picture of the main window, for a person to look at
+    window = subprocess.Popen([EXE], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(12)
+    screenshot(out / "main.png")
+    window.kill()
+
+    names = powershell("Get-DnsClientCache | Where-Object Entry -match 'rustdesk' | Select-Object -ExpandProperty Entry -Unique")
+    check("does not contact RustDesk's servers", not names, names)
 
     # Another customer's servers: replace the config, keep everything else
     shutil.copyfile(config_b, INSTALLED / "custom.txt")
@@ -320,8 +344,7 @@ def main() -> int:
         for r in requests:
             r.pop("time", None)
         (out / "requests.json").write_text(json.dumps(requests, indent=1, ensure_ascii=False), encoding="utf-8")
-        names = powershell("Get-DnsClientCache | Where-Object Entry -match 'rustdesk' | Select-Object -ExpandProperty Entry -Unique")
-        print("rustdesk hosts looked up:", names or "none", flush=True)
+        print("other hosts looked up:", powershell("(Get-DnsClientCache).Entry | Sort-Object -Unique").split(), flush=True)
         system = Path(os.environ["SystemRoot"]) / "ServiceProfiles/LocalService/AppData/Roaming"
         for place, folder in (("user", Path(os.environ["APPDATA"])), ("system", system)):
             for name in (APP, "RustDesk"):

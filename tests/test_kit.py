@@ -179,6 +179,7 @@ def test_workflow_has_no_secrets_and_stops_at_the_unsigned_upload():
     assert [s["name"] for s in steps] == [
         "Ensure unzip is available for Flutter",
         "Build rustdesk",
+        "Leave out the prebuilt printer files",
         "Upload unsigned",
     ]
     assert doc["env"] == {"VERSION": "1.5.5", "UPLOAD_ARTIFACT": "true"}

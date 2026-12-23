@@ -17,6 +17,8 @@ Each engine version is a tag such as `1.5.5-trajis.1`. A tag holds two commits: 
 
 Upstream's copyright notices stay in place. The product name, server addresses and policies are not in the source; they come from a signed `custom.txt` next to the executable, a mechanism RustDesk already has.
 
+The build leaves out the two prebuilt parts that upstream adds for remote printing, `printer_driver_adapter.dll` and the `drivers` folder. Their source is not in the RustDesk repository, and the first one ends the program when `custom.txt` is signed with a key other than RustDesk's. Remote printing is therefore not available.
+
 ## Build it yourself
 
 1. Check out a tag with submodules: `git clone --recurse-submodules --branch <tag> <this repo>`.
