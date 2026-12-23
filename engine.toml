@@ -10,4 +10,4 @@ public_repo = "https://github.com/trajis-tech/trajis-desk-engine"
 config_public_key = "FGm3eKnPLCAh0yGdTlpQJUjxKXdwVVnuUnadJ7kuPaE="
 
 # Raise when the engine changes without a new upstream version.
-revision = 1
+revision = 2

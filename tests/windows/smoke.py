@@ -1,0 +1,285 @@
+"""Install a compiled engine on a clean Windows machine and use it.
+
+Only for throwaway machines such as a CI runner: it installs a service, sets a
+password and uninstalls again. Everything talks to servers on this machine.
+
+  python smoke.py --engine <build folder> --server <hbbs folder> --out <folder>
+
+test-a.txt and test-b.txt are configs signed for the public key in engine.toml.
+They only name 127.0.0.1 and differ in the API port.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import json
+import os
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import winreg
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+APP = "TrajisDesk"
+INSTALLED = Path(os.environ["ProgramFiles"]) / APP
+EXE = INSTALLED / f"{APP}.exe"
+API_A, API_B, DIRECT_PORT = 21121, 21122, 21200
+
+results: list[tuple[bool, str, str]] = []
+requests: list[dict] = []
+close_connections = threading.Event()
+
+
+def check(name: str, ok: object, detail: object = "") -> bool:
+    results.append((bool(ok), name, str(detail)))
+    print(f"{'ok  ' if ok else 'FAIL'} {name} {detail}", flush=True)
+    return bool(ok)
+
+
+def wait_for(action, seconds: float):
+    """The first true result of action, or None."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = action()
+        if value:
+            return value
+        time.sleep(0.5)
+    return None
+
+
+class Api(BaseHTTPRequestHandler):
+    """Answers like the server an engine reports to, and keeps what it receives."""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = body
+        requests.append({
+            "time": time.monotonic(), "port": self.server.server_port, "path": self.path,
+            "authorization": self.headers.get("Authorization"), "body": data,
+        })  # fmt: skip
+        answer = b""
+        if self.path == "/api/heartbeat":
+            reply = {}
+            if close_connections.is_set() and data.get("conns"):
+                reply["disconnect"] = data["conns"]
+            answer = json.dumps(reply).encode()
+        elif self.path == "/api/sysinfo":
+            answer = b"SYSINFO_UPDATED"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def do_GET(self):
+        requests.append({"time": time.monotonic(), "port": self.server.server_port, "path": self.path, "body": None})
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def seen(path: str, port: int | None = None, since: float = 0, **fields) -> dict | None:
+    for r in requests:
+        if r["path"] == path and r["time"] >= since and port in (None, r["port"]):
+            if all(isinstance(r["body"], dict) and r["body"].get(k) == v for k, v in fields.items()):
+                return r
+    return None
+
+
+def powershell(command: str) -> str:
+    r = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True, text=True, errors="replace", timeout=60,
+    )  # fmt: skip
+    return (r.stdout + r.stderr).strip()
+
+
+def engine(*args: str, exe: Path = EXE, timeout: float = 120) -> str:
+    r = subprocess.run([exe, *args], capture_output=True, text=True, errors="replace", timeout=timeout)
+    return r.stdout.strip()
+
+
+def screenshot(path: Path) -> None:
+    powershell(
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+        "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
+        "$i=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
+        "[System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);"
+        f"$i.Save('{path}')"
+    )
+
+
+def service_state() -> str:
+    return powershell(f"(Get-Service {APP} -ErrorAction SilentlyContinue).Status")
+
+
+def window_titles(name: str) -> str:
+    return powershell(f"(Get-Process {name} -ErrorAction SilentlyContinue).MainWindowTitle | Where-Object {{ $_ }}")
+
+
+def portable(build: Path, folder: Path, config: Path | str) -> Path:
+    shutil.copytree(build, folder)
+    target = folder / "custom.txt"
+    if isinstance(config, Path):
+        shutil.copyfile(config, target)
+    else:
+        target.write_text(config)
+    return folder / "rustdesk.exe"
+
+
+def install(exe: Path) -> bool:
+    engine("--silent-install", "printer=0", exe=exe, timeout=300)
+    return bool(wait_for(lambda: EXE.is_file() and service_state() == "Running", 90))
+
+
+def restart_service() -> None:
+    powershell(f"Stop-Service {APP} -Force; Get-Process {APP} -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Service {APP}")
+
+
+def run(build: Path, server: Path, out: Path) -> None:
+    work = out / "work"
+    work.mkdir(parents=True)
+    config_a, config_b = HERE / "test-a.txt", HERE / "test-b.txt"
+    for port in (API_A, API_B):
+        threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Api).serve_forever, daemon=True).start()
+
+    hbbs_dir = work / "hbbs"
+    shutil.copytree(server, hbbs_dir)
+    log = (out / "hbbs.log").open("w")
+    for program in (["hbbs.exe", "-r", "127.0.0.1"], ["hbbr.exe"]):
+        subprocess.Popen([hbbs_dir / program[0], *program[1:]], cwd=hbbs_dir, stdout=log, stderr=log)
+    public_key = wait_for(lambda: (hbbs_dir / "id_ed25519.pub").is_file() and (hbbs_dir / "id_ed25519.pub").read_text(), 30)
+    check("official ID server started", public_key)
+
+    # A changed config must not be accepted: the name in it stays without effect.
+    raw = bytearray(base64.b64decode(config_a.read_text()))
+    raw = raw.replace(b"TrajisDesk", b"TamperDesk")
+    tampered = portable(build, work / "tampered", base64.b64encode(raw).decode())
+    process = subprocess.Popen([tampered])
+    title = wait_for(lambda: window_titles("rustdesk"), 60)
+    check("changed config is ignored", title and "TamperDesk" not in title and APP not in title, title)
+    powershell("Get-Process rustdesk -ErrorAction SilentlyContinue | Stop-Process -Force")
+    process.wait(30)
+
+    # Install
+    first = portable(build, work / "first", config_a)
+    check("installs under our name", install(first), f"service {service_state()}")
+    check("signed config is installed", (INSTALLED / "custom.txt").read_text() == config_a.read_text())
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{APP.lower()}\shell\open\command") as key:
+            command = winreg.QueryValue(key, None)
+    except OSError as exc:
+        command = exc
+    check("web links open the client", str(EXE).lower() in str(command).lower(), command)
+    device_id = wait_for(lambda: engine("--get-id"), 60) or ""
+    check("has an ID", device_id.isdigit(), device_id)
+    engine("--option", "enable-clipboard", "N")
+
+    # Locked settings and enrolment
+    engine("--option", "custom-rendezvous-server", "198.51.100.1")
+    check("server address is locked", engine("--option", "custom-rendezvous-server") == "127.0.0.1", engine("--option", "custom-rendezvous-server"))
+    check("built-in update is off", engine("--option", "allow-auto-update") == "N", engine("--option", "allow-auto-update"))
+    answer = engine("--assign", "--token", "one-time-test-token", "--device_name", "SMOKE")
+    call = seen("/api/devices/cli", API_A, id=device_id, device_name="SMOKE")
+    check("enrolment reaches the API", answer == "Done!" and call and call["authorization"] == "Bearer one-time-test-token", answer)
+    beat = wait_for(lambda: seen("/api/heartbeat", API_A, id=device_id), 60)
+    check("sends heartbeats", beat, beat and beat["body"])
+    info = wait_for(lambda: seen("/api/sysinfo", API_A, id=device_id), 60)
+    check("sends system info", info, info and {k: info["body"].get(k) for k in ("hostname", "os", "version")})
+
+    def registered():
+        with sqlite3.connect(f"file:{(hbbs_dir / 'db_v2.sqlite3').as_posix()}?mode=ro", uri=True) as db:
+            return db.execute("select count(*) from peer where id = ?", [device_id]).fetchone()[0]
+
+    check("registers with the ID server", wait_for(registered, 60))
+
+    # A real remote session to this machine, opened the way the web page does it
+    password = secrets.token_urlsafe(12)
+    check("password can be set", engine("--password", password) == "Done!")
+    listening = f"(Get-NetTCPConnection -State Listen -LocalPort {DIRECT_PORT} -ErrorAction SilentlyContinue).Count"
+    check("accepts direct connections", wait_for(lambda: powershell(listening) not in ("", "0"), 60))
+    os.startfile(f"{APP.lower()}://connect/127.0.0.1:{DIRECT_PORT}?password={password}")
+    opened = wait_for(lambda: seen("/api/audit/conn", action="new"), 90)
+    check("reports a new connection", opened, opened and opened["body"])
+
+    def authorized():
+        return next((r for r in requests if r["path"] == "/api/audit/conn" and r["body"].get("peer")), None)
+
+    login = wait_for(authorized, 60)
+    check("reports who connected", login, login and login["body"])
+    with_conns = wait_for(lambda: next((r for r in requests if r["path"] == "/api/heartbeat" and r["body"].get("conns")), None), 30)
+    check("heartbeat lists the connection", with_conns, with_conns and with_conns["body"])
+    time.sleep(5)
+    screenshot(out / "session.png")
+    print("windows:", window_titles(APP), flush=True)
+    close_connections.set()
+    closed = wait_for(lambda: seen("/api/audit/conn", action="close"), 30)
+    check("server can close the connection", closed, closed and closed["body"])
+    close_connections.clear()
+
+    # Another customer's servers: replace the config, keep everything else
+    shutil.copyfile(config_b, INSTALLED / "custom.txt")
+    start = time.monotonic()
+    restart_service()
+    check("new config takes effect", wait_for(lambda: seen("/api/heartbeat", API_B, id=device_id), 90))
+    check("old server is no longer used", not seen("/api/heartbeat", API_A, since=start + 30))
+    check("ID survives a config change", engine("--get-id") == device_id)
+
+    # Update: install the next build over this one
+    second = portable(build, work / "second", config_b)
+    check("installs over itself", install(second))
+    check("ID survives an update", wait_for(lambda: engine("--get-id") == device_id, 60), engine("--get-id"))
+    check("settings survive an update", engine("--option", "enable-clipboard") == "N")
+    start = time.monotonic()
+    check("works after the update", wait_for(lambda: seen("/api/heartbeat", API_B, since=start, id=device_id), 90))
+
+    engine("--uninstall", timeout=300)
+    check("uninstalls", wait_for(lambda: not EXE.exists() and not service_state(), 90), service_state())
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--engine", type=Path, required=True)
+    parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        sys.exit("Run this as administrator, on a machine that can be thrown away.")
+    if EXE.exists():
+        sys.exit(f"{EXE} is already installed. Use a clean machine.")
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        run(args.engine.resolve(), args.server.resolve(), out)
+    except Exception as exc:  # keep the evidence of what worked so far
+        check("finished", False, repr(exc))
+        screenshot(out / "failure.png")
+    finally:
+        for r in requests:
+            r.pop("time", None)
+        (out / "requests.json").write_text(json.dumps(requests, indent=1, ensure_ascii=False), encoding="utf-8")
+        names = powershell("Get-DnsClientCache | Where-Object Entry -match 'rustdesk' | Select-Object -ExpandProperty Entry -Unique")
+        print("rustdesk hosts looked up:", names or "none", flush=True)
+        logs = Path(os.environ["APPDATA"]) / APP / "log"
+        if logs.is_dir():
+            shutil.copytree(logs, out / "logs", dirs_exist_ok=True)
+    failed = [name for ok, name, _ in results if not ok]
+    print(f"{len(results) - len(failed)} passed, {len(failed)} failed: {failed}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

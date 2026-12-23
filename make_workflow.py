@@ -29,6 +29,19 @@ BRIDGE = "generate-bridge"
 TOPMOST = "build-RustDeskTempTopMostWindow"
 WINDOWS = "build-for-windows-flutter"
 
+# GitHub's Windows images lost unzip in December 2026, and the Flutter action then
+# fails while reporting success. Upstream added this same step after 1.5.5.
+UNZIP_STEP = {
+    "name": "Ensure unzip is available for Flutter",
+    "shell": "bash",
+    "run": (
+        "if ! command -v unzip >/dev/null; then\n"
+        "  choco install unzip --yes --no-progress\n"
+        '  echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"\n'
+        "fi\n"
+    ),
+}
+
 
 class WorkflowError(RuntimeError):
     pass
@@ -87,6 +100,8 @@ def generate(upstream_text: str) -> str:
     if names.count(LAST_STEP) != 1:
         raise WorkflowError(f"{WINDOWS}: expected one step named {LAST_STEP!r}")
     windows["steps"] = windows["steps"][: names.index(LAST_STEP) + 1]
+    if UNZIP_STEP["name"] not in names:
+        windows["steps"].insert(0, UNZIP_STEP)
 
     env = {
         key: value

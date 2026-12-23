@@ -94,7 +94,7 @@ def test_keeps_copyright_and_adds_source_link(tree, cfg):
     patch(tree, cfg)
     about = (tree / "flutter/lib/desktop/pages/desktop_setting_page.dart").read_text(encoding="utf-8")
     assert "Purslane Tech Pte. Ltd." in about
-    assert "trajis-desk-engine/tree/1.5.5-trajis.1" in about
+    assert f"trajis-desk-engine/tree/1.5.5-trajis.{cfg.revision}" in about
     assert "Modified version of RustDesk 1.5.5 by Trajis, 2026-12-23" in about
     rc = (tree / "flutter/windows/runner/Runner.rc").read_text(encoding="utf-8")
     assert "Copyright © 2026 Purslane" in rc
@@ -176,12 +176,23 @@ jobs:
 def test_workflow_has_no_secrets_and_stops_at_the_unsigned_upload():
     doc = yaml.safe_load(make_workflow.generate(UPSTREAM_WORKFLOW))
     steps = doc["jobs"]["build-for-windows-flutter"]["steps"]
-    assert [s["name"] for s in steps] == ["Build rustdesk", "Upload unsigned"]
+    assert [s["name"] for s in steps] == [
+        "Ensure unzip is available for Flutter",
+        "Build rustdesk",
+        "Upload unsigned",
+    ]
     assert doc["env"] == {"VERSION": "1.5.5", "UPLOAD_ARTIFACT": "true"}
     assert doc["on"]["push"]["tags"] == ["*-trajis.*"]
     assert doc["permissions"] == {"contents": "read"}
     for job in ("build-RustDeskTempTopMostWindow", "build-for-windows-flutter"):
         assert len(doc["jobs"][job]["strategy"]["matrix"]["job"]) == 1
+
+
+def test_workflow_keeps_upstreams_own_unzip_step():
+    step = "- {name: Ensure unzip is available for Flutter, run: upstream}\n      - {name: Build rustdesk"
+    text = UPSTREAM_WORKFLOW.replace("- {name: Build rustdesk", step)
+    steps = yaml.safe_load(make_workflow.generate(text))["jobs"]["build-for-windows-flutter"]["steps"]
+    assert [s["run"] for s in steps if "unzip" in s["name"]] == ["upstream"]
 
 
 def test_workflow_rejects_a_secret_before_the_upload_step():

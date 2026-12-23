@@ -31,6 +31,10 @@ python make_workflow.py --tree <rustdesk checkout>
 
 `custom.txt` is base64 of the 64-byte Ed25519 signature followed by the JSON config.
 
+## Test a build
+
+The `Engine smoke test` workflow takes the run ID of a finished build. On a clean Windows machine it installs the engine with a test config, enrols it, opens a real remote session to it, swaps the config, updates and uninstalls. The test configs in `tests/windows/` only name 127.0.0.1.
+
 ## Safety
 
 The script works offline, reads no environment variables and takes no secrets. Every edit must match exactly once; otherwise it stops and writes nothing.
