@@ -2677,6 +2677,17 @@ class _AboutState extends State<_About> {
                     translate('Website'),
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
+              SelectionArea(
+                  child: Text('Modified version of RustDesk 1.5.5 by Trajis, 2026-12-23. Not an official RustDesk release.')
+                      .marginSymmetric(vertical: 4.0)),
+              InkWell(
+                  onTap: () {
+                    launchUrlString('https://github.com/trajis-tech/trajis-desk-engine/tree/1.5.5-trajis.3');
+                  },
+                  child: Text(
+                    'Source code (AGPL-3.0)',
+                    style: linkStyle,
+                  ).marginSymmetric(vertical: 4.0)),
               Container(
                 decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
                 padding:

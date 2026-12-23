@@ -1,0 +1,13 @@
+# Public settings for patch_engine.py. No secrets: this file is published.
+[engine]
+publisher = "Trajis"
+product_name = "Trajis Desk"
+file_description = "Trajis Desk (modified RustDesk)"
+public_repo = "https://github.com/trajis-tech/trajis-desk-engine"
+
+# Verifies the signed client config. Development key: replace it with the
+# production public key before the first release that customers install.
+config_public_key = "FGm3eKnPLCAh0yGdTlpQJUjxKXdwVVnuUnadJ7kuPaE="
+
+# Raise when the engine changes without a new upstream version.
+revision = 3

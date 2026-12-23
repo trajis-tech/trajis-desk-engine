@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Generate the Windows build workflow from upstream's flutter-build.yml.
+
+Upstream pins toolchains and download hashes in its own workflow and changes
+them between releases. Deriving ours from the same file keeps them in step.
+
+The result builds the unsigned Windows x64 folder and uploads it. It uses no
+repository secrets and publishes nothing; signing happens elsewhere.
+
+Usage:
+  python make_workflow.py --tree PATH
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+UPSTREAM = ".github/workflows/flutter-build.yml"
+OUTPUT = ".github/workflows/trajis-windows.yml"
+LAST_STEP = "Upload unsigned"
+
+BRIDGE = "generate-bridge"
+TOPMOST = "build-RustDeskTempTopMostWindow"
+WINDOWS = "build-for-windows-flutter"
+
+# GitHub's Windows images lost unzip in December 2026, and the Flutter action then
+# fails while reporting success. Upstream added this same step after 1.5.5.
+UNZIP_STEP = {
+    "name": "Ensure unzip is available for Flutter",
+    "shell": "bash",
+    "run": (
+        "if ! command -v unzip >/dev/null; then\n"
+        "  choco install unzip --yes --no-progress\n"
+        '  echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"\n'
+        "fi\n"
+    ),
+}
+
+# Upstream adds two prebuilt files for printing to a remote printer. Their source is not in
+# the RustDesk repository, and printer_driver_adapter.dll ends the program as soon as custom.txt
+# is signed with another key than RustDesk's own. The engine works without them.
+NO_PRINTER_STEP = {
+    "name": "Leave out the prebuilt printer files",
+    "shell": "bash",
+    "run": (
+        "mkdir left-out\n"
+        "for item in printer_driver_adapter.dll drivers; do\n"
+        '  if [ -e "rustdesk/$item" ]; then mv "rustdesk/$item" left-out/; fi\n'
+        "done\n"
+    ),
+}
+
+
+class WorkflowError(RuntimeError):
+    pass
+
+
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+def _str(dumper: yaml.SafeDumper, value: str):
+    style = "|" if "\n" in value else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+
+_Dumper.add_representer(str, _str)
+
+
+def _only(items: list[dict], key: str, value: str, what: str) -> list[dict]:
+    kept = [item for item in items if item.get(key) == value]
+    if len(kept) != 1:
+        raise WorkflowError(f"{what}: expected one entry with {key}={value}, found {len(kept)}")
+    return kept
+
+
+def _strip_inputs(node):
+    """The build always runs in upstream's 'publishing' mode, i.e. without shared caches."""
+    if isinstance(node, dict):
+        return {k: _strip_inputs(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_strip_inputs(v) for v in node]
+    if isinstance(node, str):
+        return re.sub(r"\binputs\.upload-artifact\b", "true", node)
+    return node
+
+
+def generate(upstream_text: str) -> str:
+    doc = yaml.safe_load(upstream_text)
+    jobs = doc["jobs"]
+    for name in (BRIDGE, TOPMOST, WINDOWS):
+        if name not in jobs:
+            raise WorkflowError(f"upstream workflow has no job {name}")
+
+    bridge = copy.deepcopy(jobs[BRIDGE])
+    bridge.pop("needs", None)
+
+    topmost = copy.deepcopy(jobs[TOPMOST])
+    topmost.pop("needs", None)
+    matrix = topmost["strategy"]["matrix"]
+    matrix["job"] = _only(matrix["job"], "platform", "x64", TOPMOST)
+
+    windows = copy.deepcopy(jobs[WINDOWS])
+    windows["needs"] = [TOPMOST, BRIDGE]
+    matrix = windows["strategy"]["matrix"]
+    matrix["job"] = _only(matrix["job"], "arch", "x86_64", WINDOWS)
+    names = [step.get("name") for step in windows["steps"]]
+    if names.count(LAST_STEP) != 1:
+        raise WorkflowError(f"{WINDOWS}: expected one step named {LAST_STEP!r}")
+    last = names.index(LAST_STEP)
+    windows["steps"] = [*windows["steps"][:last], NO_PRINTER_STEP, windows["steps"][last]]
+    if UNZIP_STEP["name"] not in names:
+        windows["steps"].insert(0, UNZIP_STEP)
+
+    env = {
+        key: value
+        for key, value in doc["env"].items()
+        if not (isinstance(value, str) and ("secrets." in value or "inputs." in value))
+    }
+    env["UPLOAD_ARTIFACT"] = "true"
+
+    result = _strip_inputs(
+        {
+            "name": "Trajis Windows build",
+            "on": {"push": {"tags": ["*-trajis.*"]}, "workflow_dispatch": None},
+            "permissions": {"contents": "read"},
+            "env": env,
+            "jobs": {BRIDGE: bridge, TOPMOST: topmost, WINDOWS: windows},
+        }
+    )
+    body = yaml.dump(result, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=1000)
+    leftovers = sorted(set(re.findall(r"\b(?:secrets|inputs|vars)\.[\w-]+", body)))
+    if leftovers:
+        raise WorkflowError(f"generated workflow still refers to {', '.join(leftovers)}")
+    if "action-gh-release" in body:
+        raise WorkflowError("generated workflow would publish a release")
+    return "# Generated by trajis/make_workflow.py from flutter-build.yml. Do not edit.\n" + body
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--tree", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        text = generate((args.tree / UPSTREAM).read_text(encoding="utf-8"))
+    except (WorkflowError, KeyError, TypeError, OSError, yaml.YAMLError) as exc:
+        print(f"[error] {exc!r}", file=sys.stderr)
+        return 1
+    (args.tree / OUTPUT).write_text(text, encoding="utf-8", newline="\n")
+    print(f"Wrote {OUTPUT}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
