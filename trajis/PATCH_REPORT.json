@@ -1,0 +1,42 @@
+{
+  "engine_version": "1.5.5-trajis.1",
+  "upstream_version": "1.5.5",
+  "upstream_commit": "c8fcee54fa301850cbe22190e0c2dc38ba4f67bf",
+  "modified_on": "2026-12-23",
+  "changes": [
+    {
+      "path": "flutter/lib/desktop/pages/desktop_setting_page.dart",
+      "edits": [
+        "About page notice"
+      ],
+      "before": "046791c9954d7f942060b6de8612f89e2b198377980e9da0d20c0e5aa96c3d7d",
+      "after": "3dde63f7133382010ccbe23fabb0aae8f723e97b99ca30c4ddf7ef036719d922"
+    },
+    {
+      "path": "flutter/windows/runner/Runner.rc",
+      "edits": [
+        "file info CompanyName",
+        "file info FileDescription",
+        "file info ProductName"
+      ],
+      "before": "45696b081193f07f2a92ced9c2e649d39e5b159359fc15954b3c2c29ab44dcf8",
+      "after": "d2b9cf2438aff19731ec4480e76a6472126ac958a8a95505685bff84fcf89fe9"
+    },
+    {
+      "path": "flutter/windows/runner/resources/app_icon.ico",
+      "edits": [
+        "icon"
+      ],
+      "before": "5a803ca35bd0ac91235706a34c9b27aef6a8d6abd00d351ad51da104a021db5e",
+      "after": "cc993e06485c717b81ff970a0d1be9ba4c277f13c62a1144d6cb63d8f344fbe7"
+    },
+    {
+      "path": "src/common.rs",
+      "edits": [
+        "config verification key"
+      ],
+      "before": "283af704481c5fb142132a7cb6ccee2157abd5415c8b72918845693b53fb7f7d",
+      "after": "0b07cdcd76b05a30f1fd2d7d05a570087efde1116ac39bf657dd83ea452ff40a"
+    }
+  ]
+}
