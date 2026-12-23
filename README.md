@@ -31,6 +31,8 @@ python make_workflow.py --tree <rustdesk checkout>
 
 `custom.txt` is base64 of the 64-byte Ed25519 signature followed by the JSON config.
 
+Before installing, put `custom.txt` into the compiled folder and rename `rustdesk.exe` to the `app-name` in it, for example `TrajisDesk.exe`. Then run `TrajisDesk.exe --silent-install`. The installer copies the folder as it is, so without the new name the service does not start.
+
 ## Test a build
 
 The `Engine smoke test` workflow takes the run ID of a finished build. On a clean Windows machine it installs the engine with a test config, enrols it, opens a real remote session to it, swaps the config, updates and uninstalls. The test configs in `tests/windows/` only name 127.0.0.1.

@@ -130,19 +130,51 @@ def window_titles(name: str) -> str:
     return powershell(f"(Get-Process {name} -ErrorAction SilentlyContinue).MainWindowTitle | Where-Object {{ $_ }}")
 
 
+def processes(*first_args: str) -> list[int]:
+    """IDs of the running engine processes that were started with one of these arguments."""
+    listed = powershell(
+        f"Get-CimInstance Win32_Process -Filter \"Name='{APP}.exe'\" | ForEach-Object {{ $_.ProcessId.ToString() + ' ' + $_.CommandLine }}"
+    )
+    found = []
+    for line in listed.splitlines():
+        pid, _, command = line.partition(" ")
+        args = command.rpartition('.exe"' if '.exe"' in command else ".exe")[2].split()
+        if pid.isdigit() and args and args[0] in first_args:
+            found.append(int(pid))
+    return found
+
+
+def as_system(folder: Path, *command: object, timeout: float = 300) -> str:
+    """Run a program the way a Windows service does, and return what it prints. The folder must be new."""
+    folder.mkdir()
+    script, output, done = folder / "run.cmd", folder / "output.txt", folder / "done.txt"
+    line = subprocess.list2cmdline([str(c) for c in command])
+    script.write_text(f'@{line} > "{output}" 2>&1\n@echo done > "{done}"\n', encoding="utf-8")
+    task = "TrajisSmoke"
+    subprocess.run(
+        ["schtasks", "/create", "/f", "/tn", task, "/ru", "SYSTEM", "/sc", "once", "/st", "00:00", "/tr", str(script)],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    subprocess.run(["schtasks", "/run", "/tn", task], check=True, capture_output=True)
+    if not wait_for(done.is_file, timeout):
+        raise TimeoutError(line)
+    return output.read_text(encoding="utf-8", errors="replace").strip()
+
+
 def portable(build: Path, folder: Path, config: Path | str) -> Path:
+    """A package. The installer copies this folder and expects the program under the name in the config."""
     shutil.copytree(build, folder)
+    (folder / "rustdesk.exe").rename(folder / f"{APP}.exe")
     target = folder / "custom.txt"
     if isinstance(config, Path):
         shutil.copyfile(config, target)
     else:
         target.write_text(config)
-    return folder / "rustdesk.exe"
+    return folder / f"{APP}.exe"
 
 
-def install(exe: Path) -> bool:
-    engine("--silent-install", "printer=0", exe=exe, timeout=300)
-    return bool(wait_for(lambda: EXE.is_file() and service_state() == "Running", 90))
+def running() -> bool:
+    return bool(wait_for(lambda: EXE.is_file() and service_state() == "Running" and processes("--server"), 90))
 
 
 def restart_service() -> None:
@@ -169,14 +201,18 @@ def run(build: Path, server: Path, out: Path) -> None:
     raw = raw.replace(b"TrajisDesk", b"TamperDesk")
     tampered = portable(build, work / "tampered", base64.b64encode(raw).decode())
     process = subprocess.Popen([tampered])
-    title = wait_for(lambda: window_titles("rustdesk"), 60)
-    check("changed config is ignored", title and "TamperDesk" not in title and APP not in title, title)
-    powershell("Get-Process rustdesk -ErrorAction SilentlyContinue | Stop-Process -Force")
+    title = wait_for(lambda: window_titles(APP), 60)
+    if not check("changed config is ignored", title and "TamperDesk" not in title and APP not in title, title):
+        print("exit code:", process.poll(), "windows:", powershell("(Get-Process | Where-Object MainWindowTitle).MainWindowTitle"))
+        screenshot(out / "changed-config.png")
+    powershell(f"Get-Process {APP} -ErrorAction SilentlyContinue | Stop-Process -Force")
     process.wait(30)
 
     # Install
     first = portable(build, work / "first", config_a)
-    check("installs under our name", install(first), f"service {service_state()}")
+    engine("--silent-install", "printer=0", exe=first, timeout=300)
+    if not check("installs under our name", running(), f"service {service_state()}"):
+        raise RuntimeError("nothing to test")
     check("signed config is installed", (INSTALLED / "custom.txt").read_text() == config_a.read_text())
     try:
         with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{APP.lower()}\shell\open\command") as key:
@@ -186,13 +222,17 @@ def run(build: Path, server: Path, out: Path) -> None:
     check("web links open the client", str(EXE).lower() in str(command).lower(), command)
     device_id = wait_for(lambda: engine("--get-id"), 60) or ""
     check("has an ID", device_id.isdigit(), device_id)
+    # The agent that updates the engine is a Windows service.
+    seen_by_system = as_system(work / "system-id", EXE, "--get-id")
+    check("a service sees the same ID", seen_by_system == device_id, seen_by_system)
+    check("idle without a connection", not processes("--cm"))
     engine("--option", "enable-clipboard", "N")
 
     # Locked settings and enrolment
     engine("--option", "custom-rendezvous-server", "198.51.100.1")
     check("server address is locked", engine("--option", "custom-rendezvous-server") == "127.0.0.1", engine("--option", "custom-rendezvous-server"))
     check("built-in update is off", engine("--option", "allow-auto-update") == "N", engine("--option", "allow-auto-update"))
-    answer = engine("--assign", "--token", "one-time-test-token", "--device_name", "SMOKE")
+    answer = as_system(work / "system-assign", EXE, "--assign", "--token", "one-time-test-token", "--device_name", "SMOKE")
     call = seen("/api/devices/cli", API_A, id=device_id, device_name="SMOKE")
     check("enrolment reaches the API", answer == "Done!" and call and call["authorization"] == "Bearer one-time-test-token", answer)
     beat = wait_for(lambda: seen("/api/heartbeat", API_A, id=device_id), 60)
@@ -222,6 +262,7 @@ def run(build: Path, server: Path, out: Path) -> None:
     check("reports who connected", login, login and login["body"])
     with_conns = wait_for(lambda: next((r for r in requests if r["path"] == "/api/heartbeat" and r["body"].get("conns")), None), 30)
     check("heartbeat lists the connection", with_conns, with_conns and with_conns["body"])
+    check("a connection shows in the process list", wait_for(lambda: processes("--cm"), 30))
     time.sleep(5)
     screenshot(out / "session.png")
     print("windows:", window_titles(APP), flush=True)
@@ -229,6 +270,7 @@ def run(build: Path, server: Path, out: Path) -> None:
     closed = wait_for(lambda: seen("/api/audit/conn", action="close"), 30)
     check("server can close the connection", closed, closed and closed["body"])
     close_connections.clear()
+    check("and is gone from it afterwards", wait_for(lambda: not processes("--cm"), 90))
 
     # Another customer's servers: replace the config, keep everything else
     shutil.copyfile(config_b, INSTALLED / "custom.txt")
@@ -240,7 +282,10 @@ def run(build: Path, server: Path, out: Path) -> None:
 
     # Update: install the next build over this one
     second = portable(build, work / "second", config_b)
-    check("installs over itself", install(second))
+    before = processes("--server")
+    print("update:", as_system(work / "system-update", second, "--silent-install", "printer=0"))
+    check("a service can update it", running() and not set(before) & set(processes("--server")))
+    check("the update is in place", (INSTALLED / "custom.txt").read_text() == config_b.read_text())
     check("ID survives an update", wait_for(lambda: engine("--get-id") == device_id, 60), engine("--get-id"))
     check("settings survive an update", engine("--option", "enable-clipboard") == "N")
     start = time.monotonic()
@@ -273,9 +318,11 @@ def main() -> int:
         (out / "requests.json").write_text(json.dumps(requests, indent=1, ensure_ascii=False), encoding="utf-8")
         names = powershell("Get-DnsClientCache | Where-Object Entry -match 'rustdesk' | Select-Object -ExpandProperty Entry -Unique")
         print("rustdesk hosts looked up:", names or "none", flush=True)
-        logs = Path(os.environ["APPDATA"]) / APP / "log"
-        if logs.is_dir():
-            shutil.copytree(logs, out / "logs", dirs_exist_ok=True)
+        system = Path(os.environ["SystemRoot"]) / "ServiceProfiles/LocalService/AppData/Roaming"
+        for place, folder in (("user", Path(os.environ["APPDATA"])), ("system", system)):
+            for name in (APP, "RustDesk"):
+                if (folder / name / "log").is_dir():
+                    shutil.copytree(folder / name / "log", out / "logs" / f"{place}-{name}", dirs_exist_ok=True)
     failed = [name for ok, name, _ in results if not ok]
     print(f"{len(results) - len(failed)} passed, {len(failed)} failed: {failed}")
     return 1 if failed else 0
