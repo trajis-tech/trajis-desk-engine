@@ -2,7 +2,7 @@
 
 Only for throwaway machines such as a CI runner: it installs the official
 RustDesk package as the computer to be controlled and sets a password for it.
-Everything talks to this machine; the emulator reaches it through adb.
+The app only talks to this machine, which the emulator reaches through adb.
 
   python smoke.py --apk built.apk --official official.apk --build-tools <dir> --out <folder>
 
@@ -138,27 +138,22 @@ def start_peer(password: str, log: Path) -> None:
     """The computer to be controlled: the official package, reachable by address."""
     run("sudo", "systemctl", "stop", "rustdesk", ok=False)
     run("xsetroot", "-solid", "#%02x%02x%02x" % COLOUR)
-    # Written before the first start, so that it never looks for a server outside this machine.
-    options = {
-        "custom-rendezvous-server": "127.0.0.1",
-        "verification-method": "use-permanent-password",
-        "approve-mode": "password",
-        "direct-access-port": PORT,
-        "direct-server": "Y",
-    }
-    settings = "[options]\n" + "".join(f"{name} = '{value}'\n" for name, value in options.items())
-    folder = "/root/.config/rustdesk"
-    run("sudo", "mkdir", "-p", folder)
-    subprocess.run(
-        ["sudo", "tee", f"{folder}/RustDesk2.toml"], input=settings.encode(), stdout=subprocess.DEVNULL, check=True
-    )
     with log.open("wb") as f:
         subprocess.Popen(
             ["sudo", "--preserve-env=DISPLAY", "env", "XDG_SESSION_TYPE=x11", PEER, "--server"],
             stdin=subprocess.DEVNULL, stdout=f, stderr=f,
         )  # fmt: skip
+    # The running server takes the settings; it needs a moment before it answers.
     if not wait_for(lambda: "Done" in run("sudo", PEER, "--password", password, ok=False), 40, 2):
         raise RuntimeError("the computer to control did not take the password")
+    for name, value in (
+        ("custom-rendezvous-server", "127.0.0.1"),
+        ("verification-method", "use-permanent-password"),
+        ("approve-mode", "password"),
+        ("direct-access-port", str(PORT)),
+        ("direct-server", "Y"),
+    ):
+        run("sudo", PEER, "--option", name, value, ok=False)
 
 
 def open_link(link: str) -> float:
@@ -181,6 +176,8 @@ def mouse() -> str:
 
 
 def control(app_id: str, link: str, out: Path) -> None:
+    # Android's hint about full-screen apps would darken the picture.
+    adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
     # Upstream only listens for links while its connection page is open.
     start_app(app_id)
     wait_for(lambda: find("Connection"), 60)
