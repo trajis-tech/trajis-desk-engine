@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ import yaml
 KIT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT))
 
+import apk_config  # noqa: E402
 import make_workflow  # noqa: E402
 import patch_engine  # noqa: E402
 
@@ -41,12 +43,49 @@ ABOUT = """class _AboutState extends State<_About> {
                 'Copyright © ${DateTime.now()} Purslane Tech Pte. Ltd.\\n$license',
 }
 """
+NATIVE_MODEL = """      await _ffiBind.mainInit(
+        appDir: _dir,
+        customClientConfig: '',
+      );
+"""
+MAIN_SERVICE = """            ?: applicationContext.filesDir.absolutePath
+        FFI.startServer(configPath, homePath, "")
+        FFI.setInputServiceOpen(InputService.isOpen)
+"""
+GRADLE = """    namespace "com.carriez.flutter_hbb"
+        // TODO: Specify your own unique Application ID
+        applicationId "com.carriez.flutter_hbb"
+"""
+MANIFEST = """    package="com.carriez.flutter_hbb">
+        android:label="RustDesk"
+            android:label="RustDesk Input"
+                <data android:scheme="rustdesk" />
+"""
+MOBILE_SETTINGS = """            SettingsTile(
+                leading: Icon(Icons.perm_identity)),
+            SettingsTile(
+              title: Text(translate("Privacy Statement")),
+              leading: Icon(Icons.privacy_tip),
+            )
+"""
+ANDROID = "flutter/android/app"
+SERVICE = f"{ANDROID}/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt"
 FILES = {
+    "flutter/lib/models/native_model.dart": NATIVE_MODEL,
+    "flutter/lib/mobile/pages/settings_page.dart": MOBILE_SETTINGS,
+    f"{ANDROID}/build.gradle": GRADLE,
+    f"{ANDROID}/src/main/AndroidManifest.xml": MANIFEST,
+    SERVICE: MAIN_SERVICE,
     "Cargo.toml": '[package]\nname = "rustdesk"\nversion = "1.5.5"\n',
     "src/common.rs": COMMON_RS,
     "flutter/windows/runner/Runner.rc": RUNNER_RC,
     "flutter/lib/desktop/pages/desktop_setting_page.dart": ABOUT,
 }
+
+
+def other_png(target: str) -> bytes:
+    """An image with the size of ours but other content, like the upstream icon."""
+    return (KIT / "assets" / patch_engine.ICON_TARGETS[target]).read_bytes() + b"upstream"
 
 
 @pytest.fixture(params=["\n", "\r\n"], ids=["lf", "crlf"])
@@ -55,9 +94,11 @@ def tree(tmp_path, request):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.replace("\n", request.param).encode())
-    icon = tmp_path / "flutter/windows/runner/resources/app_icon.ico"
-    icon.parent.mkdir(parents=True)
-    icon.write_bytes(b"upstream icon")
+    for target in patch_engine.ICON_TARGETS:
+        icon = tmp_path / target
+        icon.parent.mkdir(parents=True, exist_ok=True)
+        icon.write_bytes(other_png(target) if icon.suffix == ".png" else b"upstream icon")
+    (tmp_path / "flutter/assets").mkdir()
     return tmp_path
 
 
@@ -79,8 +120,66 @@ def test_patches_only_the_listed_files(tree, cfg):
     patch(tree, cfg)
     after = snapshot(tree)
     changed = {p.replace("\\", "/") for p in before if before[p] != after[p]}
-    assert changed == {*FILES, "flutter/windows/runner/resources/app_icon.ico"} - {"Cargo.toml"}
-    assert all(p.replace("\\", "/").startswith("trajis/") for p in after.keys() - before.keys())
+    assert changed == {*FILES, *patch_engine.ICON_TARGETS} - {"Cargo.toml"}
+    added = {p.replace("\\", "/") for p in after.keys() - before.keys()}
+    assert {p for p in added if not p.startswith("trajis/")} == {"flutter/assets/custom.txt"}
+
+
+def test_android_reads_the_config_and_has_its_own_identity(tree, cfg):
+    patch(tree, cfg)
+    text = {rel: (tree / rel).read_text(encoding="utf-8") for rel in FILES}
+    dart = text["flutter/lib/models/native_model.dart"]
+    assert "customClientConfig: isAndroid\n" in dart
+    assert "rootBundle.loadString('assets/custom.txt')).trim()" in dart
+    assert 'assets.open("flutter_assets/assets/custom.txt")' in text[SERVICE]
+    assert "FFI.startServer(configPath, homePath, customConfig)" in text[SERVICE]
+    # The code keeps its package; only the identity of the installed app changes.
+    assert 'namespace "com.carriez.flutter_hbb"' in text[f"{ANDROID}/build.gradle"]
+    assert 'applicationId "com.trajis.desk"' in text[f"{ANDROID}/build.gradle"]
+    manifest = text[f"{ANDROID}/src/main/AndroidManifest.xml"]
+    assert 'label="Trajis Desk"' in manifest and 'label="Trajis Desk Input"' in manifest
+    assert 'scheme="trajisdesk"' in manifest and 'package="com.carriez.flutter_hbb"' in manifest
+    settings = text["flutter/lib/mobile/pages/settings_page.dart"]
+    assert f"trajis-desk-engine/tree/1.5.5-trajis.{cfg.revision}" in settings
+    assert "Privacy Statement" in settings
+    # Flutter cannot load an asset of zero bytes.
+    assert (tree / "flutter/assets/custom.txt").read_bytes() == b"\n"
+
+
+def test_rejects_an_icon_of_another_size(tree, cfg):
+    small, large = (t for t in patch_engine.ICON_TARGETS if "mipmap-mdpi" in t)
+    (tree / large).write_bytes((tree / small).read_bytes())
+    with pytest.raises(patch_engine.PatchError, match="must be 48x48"):
+        patch(tree, cfg)
+
+
+APK_CONFIG = base64.b64encode(b"s" * 64 + b'{"app-name":"TrajisDesk"}').decode()
+
+
+def make_apk(path: Path, placeholder: str = "\n") -> Path:
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("lib/x86_64/librustdesk.so", b"native", zipfile.ZIP_STORED)
+        z.writestr("classes.dex", b"code" * 50, zipfile.ZIP_DEFLATED)
+        z.writestr("META-INF/CERT.RSA", b"old signature")
+        z.writestr("META-INF/services/kept", b"kept")
+        z.writestr(apk_config.CONFIG, placeholder)
+    return path
+
+
+def test_config_goes_into_the_apk_and_the_old_signature_out(tmp_path):
+    out = tmp_path / "out.apk"
+    apk_config.insert(make_apk(tmp_path / "in.apk"), APK_CONFIG + "\n", out)
+    with zipfile.ZipFile(out) as z:
+        assert z.read(apk_config.CONFIG).decode() == APK_CONFIG
+        assert "META-INF/CERT.RSA" not in z.namelist() and "META-INF/services/kept" in z.namelist()
+        assert z.getinfo("lib/x86_64/librustdesk.so").compress_type == zipfile.ZIP_STORED
+        assert z.getinfo("classes.dex").compress_type == zipfile.ZIP_DEFLATED
+
+
+@pytest.mark.parametrize(("placeholder", "config"), [("signed", APK_CONFIG), ("\n", "not base64"), ("\n", "")])
+def test_config_step_refuses_bad_input(tmp_path, placeholder, config):
+    with pytest.raises(apk_config.ApkError):
+        apk_config.insert(make_apk(tmp_path / "in.apk", placeholder), config, tmp_path / "out.apk")
 
 
 def test_replaces_the_config_key_but_not_the_sample(tree, cfg):
@@ -114,6 +213,9 @@ def test_line_endings_are_preserved(tree, cfg):
         ("src/common.rs", "pub fn read_custom_client(config: &str)", "pub fn load_config(config: &str)"),
         ("flutter/windows/runner/Runner.rc", '"ProductName"', '"Product"'),
         ("flutter/lib/desktop/pages/desktop_setting_page.dart", "0xFF2c8cff", "0xFF000000"),
+        ("flutter/lib/models/native_model.dart", "customClientConfig: ''", "customClientConfig: x"),
+        (SERVICE, 'homePath, "")', "homePath, config)"),
+        ("flutter/lib/mobile/pages/settings_page.dart", "Privacy Statement", "Privacy"),
     ],
 )
 def test_stops_without_writing_when_upstream_moved(tree, cfg, rel, old, new):
@@ -135,7 +237,13 @@ def test_rejects_wrong_version_and_second_run(tree, cfg):
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("publisher", "O'Brien"), ("product_name", "a$b"), ("config_public_key", base64.b64encode(b"x").decode())],
+    [
+        ("publisher", "O'Brien"),
+        ("product_name", "a$b"),
+        ("config_public_key", base64.b64encode(b"x").decode()),
+        ("android_application_id", "desk"),
+        ("url_scheme", "trajis desk"),
+    ],
 )
 def test_rejects_unsafe_config(tmp_path, field, value):
     lines = (KIT / "engine.toml").read_text(encoding="utf-8").splitlines()
@@ -170,11 +278,21 @@ jobs:
       - {name: Build rustdesk, run: "one\\ntwo"}
       - {name: Upload unsigned, if: "env.UPLOAD_ARTIFACT == 'true'"}
       - {name: Sign rustdesk files, run: "${{ secrets.SIGN_SECRET_KEY }}"}
+  build-rustdesk-android:
+    needs: [generate-bridge]
+    strategy: {matrix: {job: [{arch: aarch64}, {arch: armv7}, {arch: x86_64}]}}
+    steps:
+      - {name: Build rustdesk, run: build}
+      - {name: Sign app APK, with: {key: "${{ secrets.ANDROID_SIGNING_KEY }}"}}
+      - {name: Upload Artifacts, uses: actions/upload-artifact@pinned}
+      - {name: Publish unsigned apk package, uses: softprops/action-gh-release@pinned}
 """
+WINDOWS_YML = ".github/workflows/trajis-windows.yml"
+ANDROID_YML = ".github/workflows/trajis-android.yml"
 
 
 def test_workflow_has_no_secrets_and_stops_at_the_unsigned_upload():
-    doc = yaml.safe_load(make_workflow.generate(UPSTREAM_WORKFLOW))
+    doc = yaml.safe_load(make_workflow.generate(UPSTREAM_WORKFLOW)[WINDOWS_YML])
     steps = doc["jobs"]["build-for-windows-flutter"]["steps"]
     assert [s["name"] for s in steps] == [
         "Ensure unzip is available for Flutter",
@@ -189,10 +307,23 @@ def test_workflow_has_no_secrets_and_stops_at_the_unsigned_upload():
         assert len(doc["jobs"][job]["strategy"]["matrix"]["job"]) == 1
 
 
+def test_android_workflow_only_uploads_the_unsigned_app():
+    doc = yaml.safe_load(make_workflow.generate(UPSTREAM_WORKFLOW)[ANDROID_YML])
+    assert set(doc["jobs"]) == {"generate-bridge", "build-rustdesk-android"}
+    job = doc["jobs"]["build-rustdesk-android"]
+    assert [j["arch"] for j in job["strategy"]["matrix"]["job"]] == ["aarch64", "x86_64"]
+    assert [s["name"] for s in job["steps"]] == [
+        "Build rustdesk",
+        "Upload the app without a release signature",
+    ]
+    assert job["steps"][-1]["uses"] == "actions/upload-artifact@pinned"
+    assert doc["permissions"] == {"contents": "read"}
+
+
 def test_workflow_keeps_upstreams_own_unzip_step():
     step = "- {name: Ensure unzip is available for Flutter, run: upstream}\n      - {name: Build rustdesk"
     text = UPSTREAM_WORKFLOW.replace("- {name: Build rustdesk", step)
-    steps = yaml.safe_load(make_workflow.generate(text))["jobs"]["build-for-windows-flutter"]["steps"]
+    steps = yaml.safe_load(make_workflow.generate(text)[WINDOWS_YML])["jobs"]["build-for-windows-flutter"]["steps"]
     assert [s["run"] for s in steps if "unzip" in s["name"]] == ["upstream"]
 
 

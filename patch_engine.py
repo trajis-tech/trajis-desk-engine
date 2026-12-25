@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Turn a pristine RustDesk release tree into the Trajis Desk engine.
 
-This script is published together with the engine. It makes three changes and
+This script is published together with the engine. It makes four changes and
 nothing else:
 
   1. the public key that verifies the signed client config (custom.txt)
   2. the Windows executable icon and file description
-  3. a modification notice and a source link on the desktop About page
+  3. a modification notice and a source link on the About pages
+  4. Android: read custom.txt from the APK, which upstream has no way to do,
+     and an application ID, name, link scheme and icon of its own
 
 It works offline, uses only the standard library, reads no environment
 variables and accepts no secrets. Server addresses, policies and the product
@@ -41,20 +43,33 @@ KIT_DEST = "trajis"
 KIT_FILES = (
     "patch_engine.py",
     "make_workflow.py",
+    "apk_config.py",
     "engine.toml",
     "README.md",
     "requirements.txt",
 )
 
-# Only the icon that is compiled into the executable. The tray, shortcut and
+# Only the icons that are compiled into the programs. The tray, shortcut and
 # in-app logos are image files the client loads at run time.
+ANDROID_RES = "flutter/android/app/src/main/res"
 ICON_TARGETS = {
     "flutter/windows/runner/resources/app_icon.ico": "app.ico",
+    **{
+        f"{ANDROID_RES}/mipmap-{density}/{name}.png": f"android/{density}/{name}.png"
+        for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")
+        for name in ("ic_launcher", "ic_launcher_foreground")
+    },
 }
+
+# Placeholder for the signed config inside the APK, replaced after compiling (apk_config.py).
+# Not empty: Flutter refuses to load an asset without any data.
+NEW_FILES = {"flutter/assets/custom.txt": b"\n"}
 
 # Values end up inside Rust, Dart, TOML and RC string literals.
 SAFE_TEXT = re.compile(r"[A-Za-z0-9 .,()\-]{1,80}")
 SAFE_URL = re.compile(r"https://[A-Za-z0-9./_\-]{1,150}")
+SAFE_APPLICATION_ID = re.compile(r"[a-z][a-z0-9]*(\.[a-z][a-z0-9]*){1,5}")
+SAFE_SCHEME = re.compile(r"[a-z][a-z0-9]{1,30}")
 
 
 class PatchError(RuntimeError):
@@ -78,6 +93,8 @@ class EngineConfig:
     file_description: str
     public_repo: str
     config_public_key: str
+    android_application_id: str
+    url_scheme: str
     revision: int
 
     def tag(self, upstream_version: str) -> str:
@@ -92,6 +109,8 @@ def load_config(path: Path) -> EngineConfig:
         file_description=raw["file_description"],
         public_repo=raw["public_repo"].rstrip("/"),
         config_public_key=raw["config_public_key"],
+        android_application_id=raw["android_application_id"],
+        url_scheme=raw["url_scheme"],
         revision=int(raw["revision"]),
     )
     for name in ("publisher", "product_name", "file_description"):
@@ -99,6 +118,10 @@ def load_config(path: Path) -> EngineConfig:
             raise PatchError(f"engine.{name} contains unsupported characters")
     if not SAFE_URL.fullmatch(cfg.public_repo):
         raise PatchError("engine.public_repo must be a plain https URL")
+    if not SAFE_APPLICATION_ID.fullmatch(cfg.android_application_id):
+        raise PatchError("engine.android_application_id must look like com.example.app")
+    if not SAFE_SCHEME.fullmatch(cfg.url_scheme):
+        raise PatchError("engine.url_scheme must be lower-case letters and digits")
     try:
         key = base64.b64decode(cfg.config_public_key, validate=True)
     except (binascii.Error, ValueError) as exc:
@@ -182,7 +205,87 @@ def build_edits(cfg: EngineConfig, upstream_version: str, date: str) -> list[Edi
             add_notice,
         )
     )
+    edits += build_android_edits(cfg, notice, source_url)
     return edits
+
+
+def build_android_edits(cfg: EngineConfig, notice: str, source_url: str) -> list[Edit]:
+    manifest = "flutter/android/app/src/main/AndroidManifest.xml"
+
+    def read_config_in_dart(m: re.Match[str]) -> str:
+        nl, pad = m.group("nl"), m.group("pad")
+        return (
+            f"{m.group('head')}isAndroid"
+            f"{nl}{pad}    ? (await rootBundle.loadString('assets/custom.txt')).trim()"
+            f"{nl}{pad}    : '',"
+        )
+
+    def read_config_in_kotlin(m: re.Match[str]) -> str:
+        nl, pad = m.group("nl"), m.group("pad")
+        lines = (
+            'val customConfig = assets.open("flutter_assets/assets/custom.txt")',
+            "    .bufferedReader().use { it.readText().trim() }",
+            "FFI.startServer(configPath, homePath, customConfig)",
+        )
+        return "".join(nl + pad + line for line in lines)
+
+    def add_mobile_notice(m: re.Match[str]) -> str:
+        nl, pad = m.group("nl"), m.group("pad")
+        lines = (
+            "SettingsTile(",
+            "    title: Text('Source code (AGPL-3.0)'),",
+            "    onPressed: (context) => launchUrlString(",
+            f"        '{source_url}'),",
+            "    value: Padding(",
+            "      padding: EdgeInsets.symmetric(vertical: 8),",
+            f"      child: Text('{notice}'),",
+            "    ),",
+            "    leading: Icon(Icons.code)),",
+        )
+        return "".join(nl + pad + line for line in lines) + m.group(0)
+
+    return [
+        Edit(
+            "flutter/lib/models/native_model.dart",
+            "read the client config from the APK",
+            re.compile(
+                r"(?P<head>await _ffiBind\.mainInit\(\r?\n +appDir: _dir,"
+                r"(?P<nl>\r?\n)(?P<pad> +)customClientConfig: )'',"
+            ),
+            read_config_in_dart,
+        ),
+        Edit(
+            "flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt",
+            "read the client config from the APK",
+            re.compile(
+                r'(?P<nl>\r?\n)(?P<pad> +)FFI\.startServer\(configPath, homePath, ""\)(?=\r?\n)'
+            ),
+            read_config_in_kotlin,
+        ),
+        Edit(
+            "flutter/android/app/build.gradle",
+            "application ID",
+            re.compile(r'(\n +applicationId ")com\.carriez\.flutter_hbb(")'),
+            _swap(cfg.android_application_id),
+        ),
+        Edit(manifest, "app name", re.compile(r'(android:label=")RustDesk(")'), _swap(cfg.product_name)),
+        Edit(
+            manifest,
+            "input service name",
+            re.compile(r'(android:label=")RustDesk Input(")'),
+            _swap(f"{cfg.product_name} Input"),
+        ),
+        Edit(manifest, "link scheme", re.compile(r'(android:scheme=")rustdesk(")'), _swap(cfg.url_scheme)),
+        Edit(
+            "flutter/lib/mobile/pages/settings_page.dart",
+            "About section notice",
+            re.compile(
+                r"(?P<nl>\r?\n)(?P<pad> +)SettingsTile\(\r?\n"
+                r' +title: Text\(translate\("Privacy Statement"\)\),'
+            ),
+            add_mobile_notice,
+        ),
+    ]
 
 
 def read_text(path: Path) -> str:
@@ -207,6 +310,22 @@ def check_ico(path: Path) -> bytes:
     reserved, kind, count = struct.unpack_from("<HHH", data)
     if reserved != 0 or kind != 1 or count < 1:
         raise PatchError(f"{path.name} is not an icon")
+    return data
+
+
+def png_size(data: bytes, name: str) -> tuple[int, int]:
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        raise PatchError(f"{name} is not a PNG image")
+    return struct.unpack(">II", data[16:24])
+
+
+def load_icon(asset: Path, target: Path) -> bytes:
+    if asset.suffix == ".ico":
+        return check_ico(asset)
+    data = asset.read_bytes()
+    wanted = png_size(target.read_bytes(), target.name)
+    if png_size(data, asset.name) != wanted:
+        raise PatchError(f"{asset.name} for {target.parent.name} must be {wanted[0]}x{wanted[1]}")
     return data
 
 
@@ -266,9 +385,10 @@ def patch_tree(
         if not (tree / target).is_file():
             problems.append(f"{target}: file not found (icon)")
             continue
-        icons[target] = check_ico(kit_dir / "assets" / asset)
+        icons[target] = load_icon(kit_dir / "assets" / asset, tree / target)
         if icons[target] == (tree / target).read_bytes():
             problems.append(f"{target}: replacement is identical to the upstream icon")
+    problems += [f"{rel}: upstream now has this file" for rel in NEW_FILES if (tree / rel).exists()]
     if problems:
         raise PatchError("nothing was written:\n  - " + "\n  - ".join(problems))
 
@@ -289,6 +409,9 @@ def patch_tree(
             {"path": rel, "edits": ["icon"], "before": sha256(before), "after": sha256(data)}
         )
 
+    for rel, data in NEW_FILES.items():
+        (tree / rel).write_bytes(data)
+
     dest = tree / KIT_DEST
     dest.mkdir()
     for name in KIT_FILES:
@@ -301,6 +424,7 @@ def patch_tree(
         "upstream_commit": upstream_commit,
         "modified_on": date,
         "changes": sorted(changes, key=lambda c: c["path"]),
+        "added": sorted(NEW_FILES),
     }
     (dest / "PATCH_REPORT.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n"
@@ -321,8 +445,10 @@ def render_notice(cfg: EngineConfig, report: dict) -> str:
         f"- Upstream: https://github.com/rustdesk/rustdesk/tree/{report['upstream_commit']}\n"
         f"- License: GNU AGPL v3, see `LICENCE`. Original copyright notices are kept.\n\n"
         f"Changed files:\n\n{rows}\n\n"
-        f"Added: this `{KIT_DEST}/` directory, which contains the script that made the changes, "
-        f"and the Windows build workflow generated from upstream's own workflow.\n"
+        f"Added:\n\n"
+        f"- `flutter/assets/custom.txt`: placeholder for the signed client config in the APK\n"
+        f"- `{KIT_DEST}/`: the scripts that made the changes\n"
+        f"- `.github/workflows/trajis-*.yml`: build workflows generated from upstream's own\n"
     )
 
 

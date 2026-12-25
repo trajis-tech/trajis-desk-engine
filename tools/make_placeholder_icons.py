@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draw placeholder icons (a white T on a blue tile) until real artwork exists.
 
-Standard library only. Real artwork replaces assets/app.ico.
+Standard library only. Real artwork replaces assets/app.ico and the PNG files in
+assets/android/, which must keep their sizes.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ import zlib
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
+# Android density -> scale. A launcher icon is 48 units wide, an adaptive layer 108.
+DENSITIES = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}
 TILE = (0x1F, 0x5F, 0xBF)
 INK = (0xFF, 0xFF, 0xFF)
 SAMPLES = 4
@@ -52,6 +55,25 @@ def render(size: int) -> list[list[tuple[int, int, int, int]]]:
     return rows
 
 
+def render_layer(size: int) -> list[list[tuple[int, int, int, int]]]:
+    """The letter alone, for the middle 72 of the 108 units that Android shows."""
+    rows = []
+    for py in range(size):
+        row = []
+        for px in range(size):
+            ink = sum(
+                _inside_letter(
+                    ((px + (sx + 0.5) / SAMPLES) / size - 0.5) * 1.5 + 0.5,
+                    ((py + (sy + 0.5) / SAMPLES) / size - 0.5) * 1.5 + 0.5,
+                )
+                for sy in range(SAMPLES)
+                for sx in range(SAMPLES)
+            )
+            row.append((*TILE, round(255 * ink / SAMPLES**2)) if ink else (0, 0, 0, 0))
+        rows.append(row)
+    return rows
+
+
 def as_bmp(rows) -> bytes:
     size = len(rows)
     header = struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, 0, 0, 0, 0, 0)
@@ -89,6 +111,12 @@ def main() -> None:
     ASSETS.mkdir(exist_ok=True)
     # Compiled into the executable by patch_engine.py.
     (ASSETS / "app.ico").write_bytes(as_ico([16, 24, 32, 48, 64, 256]))
+    for density, scale in DENSITIES.items():
+        folder = ASSETS / "android" / density
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "ic_launcher.png").write_bytes(as_png(render(round(48 * scale))))
+        (folder / "ic_launcher_foreground.png").write_bytes(as_png(render_layer(round(108 * scale))))
+
 
 if __name__ == "__main__":
     main()

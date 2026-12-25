@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Generate the Windows build workflow from upstream's flutter-build.yml.
+"""Generate our build workflows from upstream's flutter-build.yml.
 
 Upstream pins toolchains and download hashes in its own workflow and changes
 them between releases. Deriving ours from the same file keeps them in step.
 
-The result builds the unsigned Windows x64 folder and uploads it. It uses no
-repository secrets and publishes nothing; signing happens elsewhere.
+One workflow builds the unsigned Windows x64 folder, the other the Android app.
+They are separate so that one platform can fail without the other. They use no
+repository secrets and publish nothing; signing happens elsewhere.
 
 Usage:
   python make_workflow.py --tree PATH
@@ -22,12 +23,15 @@ from pathlib import Path
 import yaml
 
 UPSTREAM = ".github/workflows/flutter-build.yml"
-OUTPUT = ".github/workflows/trajis-windows.yml"
-LAST_STEP = "Upload unsigned"
 
 BRIDGE = "generate-bridge"
 TOPMOST = "build-RustDeskTempTopMostWindow"
 WINDOWS = "build-for-windows-flutter"
+WINDOWS_LAST_STEP = "Upload unsigned"
+ANDROID = "build-rustdesk-android"
+ANDROID_LAST_STEP = "Build rustdesk"
+# arm64 is what phones use; x86_64 only serves to test in an emulator.
+ANDROID_ARCHS = ("aarch64", "x86_64")
 
 # GitHub's Windows images lost unzip in December 2026, and the Flutter action then
 # fails while reporting success. Upstream added this same step after 1.5.5.
@@ -91,16 +95,20 @@ def _strip_inputs(node):
     return node
 
 
-def generate(upstream_text: str) -> str:
-    doc = yaml.safe_load(upstream_text)
-    jobs = doc["jobs"]
-    for name in (BRIDGE, TOPMOST, WINDOWS):
-        if name not in jobs:
-            raise WorkflowError(f"upstream workflow has no job {name}")
-
+def _bridge(jobs: dict) -> dict:
     bridge = copy.deepcopy(jobs[BRIDGE])
     bridge.pop("needs", None)
+    return bridge
 
+
+def _index_of(job: dict, step: str, name: str) -> int:
+    names = [s.get("name") for s in job["steps"]]
+    if names.count(step) != 1:
+        raise WorkflowError(f"{name}: expected one step named {step!r}")
+    return names.index(step)
+
+
+def windows_jobs(jobs: dict) -> dict:
     topmost = copy.deepcopy(jobs[TOPMOST])
     topmost.pop("needs", None)
     matrix = topmost["strategy"]["matrix"]
@@ -110,36 +118,71 @@ def generate(upstream_text: str) -> str:
     windows["needs"] = [TOPMOST, BRIDGE]
     matrix = windows["strategy"]["matrix"]
     matrix["job"] = _only(matrix["job"], "arch", "x86_64", WINDOWS)
-    names = [step.get("name") for step in windows["steps"]]
-    if names.count(LAST_STEP) != 1:
-        raise WorkflowError(f"{WINDOWS}: expected one step named {LAST_STEP!r}")
-    last = names.index(LAST_STEP)
+    last = _index_of(windows, WINDOWS_LAST_STEP, WINDOWS)
     windows["steps"] = [*windows["steps"][:last], NO_PRINTER_STEP, windows["steps"][last]]
-    if UNZIP_STEP["name"] not in names:
+    if UNZIP_STEP["name"] not in [step.get("name") for step in windows["steps"]]:
         windows["steps"].insert(0, UNZIP_STEP)
+    return {BRIDGE: _bridge(jobs), TOPMOST: topmost, WINDOWS: windows}
 
+
+def android_jobs(jobs: dict) -> dict:
+    android = copy.deepcopy(jobs[ANDROID])
+    android["needs"] = [BRIDGE]
+    matrix = android["strategy"]["matrix"]
+    matrix["job"] = [_only(matrix["job"], "arch", arch, ANDROID)[0] for arch in ANDROID_ARCHS]
+    # Without a signing key upstream only publishes a release, so the upload step is ours.
+    # The app is signed with a throwaway key that the build machine makes up.
+    upload = {
+        "name": "Upload the app without a release signature",
+        "uses": android["steps"][_index_of(android, "Upload Artifacts", ANDROID)]["uses"],
+        "with": {
+            "name": "rustdesk-unsigned-android-${{ matrix.job.arch }}",
+            "path": "signed-apk/*.apk",
+            "if-no-files-found": "error",
+        },
+    }
+    last = _index_of(android, ANDROID_LAST_STEP, ANDROID)
+    android["steps"] = [*android["steps"][: last + 1], upload]
+    return {BRIDGE: _bridge(jobs), ANDROID: android}
+
+
+OUTPUTS = {
+    ".github/workflows/trajis-windows.yml": ("Trajis Windows build", windows_jobs),
+    ".github/workflows/trajis-android.yml": ("Trajis Android build", android_jobs),
+}
+
+
+def generate(upstream_text: str) -> dict[str, str]:
+    """Path -> content of every workflow. Raises before anything is written."""
+    doc = yaml.safe_load(upstream_text)
+    for name in (BRIDGE, TOPMOST, WINDOWS, ANDROID):
+        if name not in doc["jobs"]:
+            raise WorkflowError(f"upstream workflow has no job {name}")
     env = {
         key: value
         for key, value in doc["env"].items()
         if not (isinstance(value, str) and ("secrets." in value or "inputs." in value))
     }
     env["UPLOAD_ARTIFACT"] = "true"
+    return {path: _render(title, env, make(doc["jobs"])) for path, (title, make) in OUTPUTS.items()}
 
+
+def _render(title: str, env: dict, jobs: dict) -> str:
     result = _strip_inputs(
         {
-            "name": "Trajis Windows build",
+            "name": title,
             "on": {"push": {"tags": ["*-trajis.*"]}, "workflow_dispatch": None},
             "permissions": {"contents": "read"},
             "env": env,
-            "jobs": {BRIDGE: bridge, TOPMOST: topmost, WINDOWS: windows},
+            "jobs": jobs,
         }
     )
     body = yaml.dump(result, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=1000)
     leftovers = sorted(set(re.findall(r"\b(?:secrets|inputs|vars)\.[\w-]+", body)))
     if leftovers:
-        raise WorkflowError(f"generated workflow still refers to {', '.join(leftovers)}")
+        raise WorkflowError(f"{title}: still refers to {', '.join(leftovers)}")
     if "action-gh-release" in body:
-        raise WorkflowError("generated workflow would publish a release")
+        raise WorkflowError(f"{title}: would publish a release")
     return "# Generated by trajis/make_workflow.py from flutter-build.yml. Do not edit.\n" + body
 
 
@@ -148,12 +191,13 @@ def main() -> int:
     parser.add_argument("--tree", type=Path, required=True)
     args = parser.parse_args()
     try:
-        text = generate((args.tree / UPSTREAM).read_text(encoding="utf-8"))
+        workflows = generate((args.tree / UPSTREAM).read_text(encoding="utf-8"))
     except (WorkflowError, KeyError, TypeError, OSError, yaml.YAMLError) as exc:
         print(f"[error] {exc!r}", file=sys.stderr)
         return 1
-    (args.tree / OUTPUT).write_text(text, encoding="utf-8", newline="\n")
-    print(f"Wrote {OUTPUT}")
+    for path, text in workflows.items():
+        (args.tree / path).write_text(text, encoding="utf-8", newline="\n")
+        print(f"Wrote {path}")
     return 0
 
 
