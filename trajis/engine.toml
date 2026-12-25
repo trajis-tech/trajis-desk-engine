@@ -1,0 +1,22 @@
+# Public settings for patch_engine.py. No secrets: this file is published.
+[engine]
+publisher = "Trajis"
+product_name = "Trajis Desk"
+file_description = "Trajis Desk (modified RustDesk)"
+public_repo = "https://github.com/trajis-tech/trajis-desk-engine"
+
+# Verifies the signed client config. Development key: replace it with the
+# production public key before the first release that customers install.
+config_public_key = "FGm3eKnPLCAh0yGdTlpQJUjxKXdwVVnuUnadJ7kuPaE="
+
+# Identity of the Android app. The application ID can never change once people have
+# installed the app. The scheme is the app-name of the signed config in lower case.
+android_application_id = "com.trajis.desk"
+url_scheme = "trajisdesk"
+
+# Identity of the macOS app. macOS ties the permissions that people give, such as screen
+# recording, to it. It differs from the ID that a client around the engine would use.
+macos_bundle_id = "com.trajis.desk.engine"
+
+# Raise when the engine changes without a new upstream version.
+revision = 5

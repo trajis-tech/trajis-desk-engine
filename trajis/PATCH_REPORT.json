@@ -1,0 +1,167 @@
+{
+  "engine_version": "1.5.5-trajis.5",
+  "upstream_version": "1.5.5",
+  "upstream_commit": "c8fcee54fa301850cbe22190e0c2dc38ba4f67bf",
+  "modified_on": "2026-12-25",
+  "changes": [
+    {
+      "path": "flutter/android/app/build.gradle",
+      "edits": [
+        "application ID"
+      ],
+      "before": "9ad9154996630c8903e55b5d602bfcf238c3885ef1bda45c67ecb9762e4f8063",
+      "after": "e08144f1af085f41b0744a0d9398cd6ea9709877f5ccde0b63748b75535e8404"
+    },
+    {
+      "path": "flutter/android/app/src/main/AndroidManifest.xml",
+      "edits": [
+        "app name",
+        "input service name",
+        "link scheme"
+      ],
+      "before": "0fe5524225b70e99172d7783bbffb207988df9e2a1f654c2b9519772e0feddbf",
+      "after": "8bd5da000b33d3e6de42d46b50aad3c34198de1136b3eab519bae5e57df565ad"
+    },
+    {
+      "path": "flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt",
+      "edits": [
+        "read the client config from the APK"
+      ],
+      "before": "618c0b4cee1a9091236d4788ce716a0681712df5910db49ee0fa73a0d5835341",
+      "after": "1c96315c06c8554eb2bd61d6fab19f98751f307a01d8efd2f4fbe19062f6acd5"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-hdpi/ic_launcher.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "aa901f1efe82f63e3323eb87e6aa2ded71fdf178e14c2e1e6ae4ce63567dd5e8",
+      "after": "71c022c7ab21ce947fd8c53661811f44f1b901e9d62c79ff575a595d9ba07453"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "95f4eaed0b20080675c6a855a2fc9d35be10470404cb8a146efebad1932a82e5",
+      "after": "868aa67bfe6688ea94760569c18f9d4e9903cb0393e49c38fa129075037e71fb"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-mdpi/ic_launcher.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "8299a466650f2774603fabfbb8b225a947f3f54f9ffa54157e49eacf86e26d67",
+      "after": "cdf5902e4c09fdb0aec26e6b160220e77338181246692721f979f82b542a4629"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "f23c5a321bd729996527e7a939acf47977ce1bbde794379eb0f4eba5fc78e2b4",
+      "after": "193ae8222f75cb9e1b089dca220824e09c86a9b3527b9797a11c65a29c7f0e92"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "68494281aea9b00cd85239ef19c2d491e62e672973c60d655fd8a1e7e800a1d3",
+      "after": "0a89e1393f312970659503e299ef6906f89c44eb7ad7b2e8ddc57f986d4571a8"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "9510cbfa6cd55a5325659d6b02ee1f5a0169817bf259e407939babb8569356ce",
+      "after": "8daa1d7a583f86302273e8339038d54a1438bb98e9f956b7c928094518f646da"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "1273bd52ff29e7c622d0d80c78c9516a6de60c581fe022c91709061ecce57f19",
+      "after": "085a6f2b17cf33da09601096fe00942c4bfb3b4b79d13f166df9684ff97e912f"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "04a3401c766a7bf6474086211a3b8de4e6a940e02a296d2049b44bceca44cc6c",
+      "after": "a56871a996662dfd7499216eaf817894d0b01381619901b9d50b77c0b74aa5a1"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "4f7fa667ed955fa1a7d679040b3da001c93a98f04b73b8759533f350d3ce2ee2",
+      "after": "a324d7e58111124686fe0804aa9fa4779466d9a1acbb97622e791e9f57c23b3b"
+    },
+    {
+      "path": "flutter/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png",
+      "edits": [
+        "icon"
+      ],
+      "before": "f3337719a04c1a3bca9c03fabd48907c1a5d91c7355f9320d04321765ac4cf4e",
+      "after": "3edb07dab9ab26c62c05b222ec978e15a8a5d74e3294e831c414d7d0a3df22cc"
+    },
+    {
+      "path": "flutter/lib/desktop/pages/desktop_setting_page.dart",
+      "edits": [
+        "About page notice"
+      ],
+      "before": "046791c9954d7f942060b6de8612f89e2b198377980e9da0d20c0e5aa96c3d7d",
+      "after": "aa968c093664c12bd89bba23af8492850e465cd1b57671966971e20e320c76d0"
+    },
+    {
+      "path": "flutter/lib/mobile/pages/settings_page.dart",
+      "edits": [
+        "About section notice"
+      ],
+      "before": "c98d7d082e26d8b4339a8b3edbbef4b68e5f96eb96cc71fc94d3c0fe06896998",
+      "after": "7e3f3322574416340443cd87f6215aec876f50018775d17c24fd7544bd2fd6cb"
+    },
+    {
+      "path": "flutter/lib/models/native_model.dart",
+      "edits": [
+        "read the client config from the APK"
+      ],
+      "before": "2a606a54b59b5a6197b8edfc2b9c0d1cffe3e8465f124f873340b9fb5c0142c9",
+      "after": "6eae445e8cb34ff6eb1b2a47120063af1fae64d54c8deb7bb59931a2c8e91ed5"
+    },
+    {
+      "path": "flutter/windows/runner/Runner.rc",
+      "edits": [
+        "file info CompanyName",
+        "file info FileDescription",
+        "file info ProductName"
+      ],
+      "before": "45696b081193f07f2a92ced9c2e649d39e5b159359fc15954b3c2c29ab44dcf8",
+      "after": "d2b9cf2438aff19731ec4480e76a6472126ac958a8a95505685bff84fcf89fe9"
+    },
+    {
+      "path": "flutter/windows/runner/resources/app_icon.ico",
+      "edits": [
+        "icon"
+      ],
+      "before": "5a803ca35bd0ac91235706a34c9b27aef6a8d6abd00d351ad51da104a021db5e",
+      "after": "cc993e06485c717b81ff970a0d1be9ba4c277f13c62a1144d6cb63d8f344fbe7"
+    },
+    {
+      "path": "src/common.rs",
+      "edits": [
+        "config verification key"
+      ],
+      "before": "283af704481c5fb142132a7cb6ccee2157abd5415c8b72918845693b53fb7f7d",
+      "after": "0b07cdcd76b05a30f1fd2d7d05a570087efde1116ac39bf657dd83ea452ff40a"
+    }
+  ],
+  "added": [
+    "flutter/assets/custom.txt"
+  ]
+}
