@@ -13,6 +13,7 @@ permissions:
 env:
   UPSTREAM: https://github.com/rustdesk/rustdesk/releases/download/1.5.5
   IMAGE: system-images;android-34;google_apis;x86_64
+  ANDROID_AVD_HOME: /home/runner/avd
 jobs:
   smoke:
     runs-on: ubuntu-24.04
@@ -48,6 +49,7 @@ jobs:
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           yes | "$tools/sdkmanager" --licenses >/dev/null || true
           "$tools/sdkmanager" "platform-tools" "emulator" "build-tools;35.0.0" "$IMAGE" >/dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_6
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
