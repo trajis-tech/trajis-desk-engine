@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import base64
 import ctypes
-import json
 import os
 import secrets
 import shutil
@@ -22,88 +21,23 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import winreg
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent.parent / "tools"))
+sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "tools")]
 
 import make_placeholder_icons  # noqa: E402
+from lab import (  # noqa: E402
+    check, close_connections, connected_peer, finish, reported_connections, seen, start_api, start_id_server, wait_for,
+)  # fmt: skip
 
 APP = "TrajisDesk"
 INSTALLED = Path(os.environ["ProgramFiles"]) / APP
 ASSETS = "data/flutter_assets/assets"
 EXE = INSTALLED / f"{APP}.exe"
 API_A, API_B, DIRECT_PORT = 21121, 21122, 21200
-
-results: list[tuple[bool, str, str]] = []
-requests: list[dict] = []
-close_connections = threading.Event()
-
-
-def check(name: str, ok: object, detail: object = "") -> bool:
-    results.append((bool(ok), name, str(detail)))
-    print(f"{'ok  ' if ok else 'FAIL'} {name} {detail}", flush=True)
-    return bool(ok)
-
-
-def wait_for(action, seconds: float):
-    """The first true result of action, or None."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        value = action()
-        if value:
-            return value
-        time.sleep(0.5)
-    return None
-
-
-class Api(BaseHTTPRequestHandler):
-    """Answers like the server an engine reports to, and keeps what it receives."""
-
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
-        try:
-            data = json.loads(body)
-        except ValueError:
-            data = body
-        requests.append({
-            "time": time.monotonic(), "port": self.server.server_port, "path": self.path,
-            "authorization": self.headers.get("Authorization"), "body": data,
-        })  # fmt: skip
-        answer = b""
-        if self.path == "/api/heartbeat":
-            reply = {}
-            if close_connections.is_set() and data.get("conns"):
-                reply["disconnect"] = data["conns"]
-            answer = json.dumps(reply).encode()
-        elif self.path == "/api/sysinfo":
-            answer = b"SYSINFO_UPDATED"
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(answer)))
-        self.end_headers()
-        self.wfile.write(answer)
-
-    def do_GET(self):
-        requests.append({"time": time.monotonic(), "port": self.server.server_port, "path": self.path, "body": None})
-        self.send_response(404)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def log_message(self, *args):
-        pass
-
-
-def seen(path: str, port: int | None = None, since: float = 0, **fields) -> dict | None:
-    for r in requests:
-        if r["path"] == path and r["time"] >= since and port in (None, r["port"]):
-            if all(isinstance(r["body"], dict) and r["body"].get(k) == v for k, v in fields.items()):
-                return r
-    return None
-
 
 def powershell(command: str) -> str:
     r = subprocess.run(
@@ -196,16 +130,9 @@ def run(build: Path, server: Path, out: Path) -> None:
     work = out / "work"
     work.mkdir(parents=True)
     config_a, config_b = HERE / "test-a.txt", HERE / "test-b.txt"
-    for port in (API_A, API_B):
-        threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Api).serve_forever, daemon=True).start()
-
+    start_api(API_A, API_B)
     hbbs_dir = work / "hbbs"
-    shutil.copytree(server, hbbs_dir)
-    log = (out / "hbbs.log").open("w")
-    for program in (["hbbs.exe", "-r", "127.0.0.1"], ["hbbr.exe"]):
-        env = os.environ | {"DB_URL": str(hbbs_dir / "db_v2.sqlite3")}
-        subprocess.Popen([hbbs_dir / program[0], *program[1:]], cwd=hbbs_dir, env=env, stdout=log, stderr=log)
-    public_key = wait_for(lambda: (hbbs_dir / "id_ed25519.pub").is_file() and (hbbs_dir / "id_ed25519.pub").read_text(), 30)
+    public_key = start_id_server(server, hbbs_dir, out / "hbbs.log", dict(os.environ), ".exe")
     check("official ID server started", public_key)
 
     # A changed config must not be accepted. The engine keeps its data under the name it accepted.
@@ -274,12 +201,9 @@ def run(build: Path, server: Path, out: Path) -> None:
     opened = wait_for(lambda: seen("/api/audit/conn", action="new"), 90)
     check("reports a new connection", opened, opened and opened["body"])
 
-    def authorized():
-        return next((r for r in requests if r["path"] == "/api/audit/conn" and r["body"].get("peer")), None)
-
-    login = wait_for(authorized, 60)
+    login = wait_for(connected_peer, 60)
     check("reports who connected", login, login and login["body"])
-    with_conns = wait_for(lambda: next((r for r in requests if r["path"] == "/api/heartbeat" and r["body"].get("conns")), None), 30)
+    with_conns = wait_for(reported_connections, 30)
     check("heartbeat lists the connection", with_conns, with_conns and with_conns["body"])
     check("a connection shows in the process list", wait_for(lambda: processes("--cm"), 30))
     time.sleep(5)
@@ -341,18 +265,13 @@ def main() -> int:
         check("finished", False, repr(exc))
         screenshot(out / "failure.png")
     finally:
-        for r in requests:
-            r.pop("time", None)
-        (out / "requests.json").write_text(json.dumps(requests, indent=1, ensure_ascii=False), encoding="utf-8")
         print("other hosts looked up:", powershell("(Get-DnsClientCache).Entry | Sort-Object -Unique").split(), flush=True)
         system = Path(os.environ["SystemRoot"]) / "ServiceProfiles/LocalService/AppData/Roaming"
         for place, folder in (("user", Path(os.environ["APPDATA"])), ("system", system)):
             for name in (APP, "RustDesk"):
                 if (folder / name / "log").is_dir():
                     shutil.copytree(folder / name / "log", out / "logs" / f"{place}-{name}", dirs_exist_ok=True)
-    failed = [name for ok, name, _ in results if not ok]
-    print(f"{len(results) - len(failed)} passed, {len(failed)} failed: {failed}")
-    return 1 if failed else 0
+    return finish(out)
 
 
 if __name__ == "__main__":

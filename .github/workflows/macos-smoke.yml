@@ -1,0 +1,62 @@
+name: macOS smoke test
+run-name: macOS smoke test of build ${{ inputs.run_id }}
+# Packages a finished "Trajis macOS build", installs the app and opens a remote session to it.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run of "Trajis macOS build" to test
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            os: macos-26
+          - arch: x86_64
+            os: macos-26-intel
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Download the build and the files that signing needs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "rustdesk-unsigned-macos-$ARCH" --dir built
+          tag=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json headBranch --jq .headBranch)
+          git clone --quiet --depth 1 --branch "$tag" "https://github.com/$GITHUB_REPOSITORY.git" tree
+      - name: Make the images, this version and a later one
+        run: |
+          python3 -c 'import sys; sys.path.insert(0, "tools"); import make_placeholder_icons as m; open("icon.png", "wb").write(m.as_png(m.render(256)))'
+          awk '/^revision = /{$3 += 1} {print}' engine.toml > later.toml
+          for settings in engine later; do
+            python3 mac_package.py --dmg built/*.dmg --config tests/windows/test-a.txt --icon icon.png \
+              --tree tree --settings "$settings.toml" --out "packages/$settings"
+          done
+          ls -l packages/*
+      - name: Install and use it
+        run: python3 tests/macos/smoke.py --first packages/engine/*.dmg --second packages/later/*.dmg --out smoke
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: macos-smoke-${{ inputs.run_id }}-${{ matrix.arch }}
+          path: |
+            smoke
+            !smoke/work
+          retention-days: 14

@@ -1,0 +1,131 @@
+name: Linux smoke test
+run-name: Linux smoke test of build ${{ inputs.run_id }}
+# Packages a finished "Trajis Linux build", installs it on a desktop and opens a remote session to it.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run of "Trajis Linux build" to test
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+            server: amd64
+            server_sha256: 0565c41affe6c3f409b0bddfaf5a24ccbf3f64f5f8e3fec250b69a0d5f6bdbcf
+            official_sha256: 351ad84e10042e061170287ef5332c9fd8d2c8a41596441ea1fefbc452f4f26f
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+            server: arm64v8
+            server_sha256: 6a4ae3c5ca257a4278ded72fd17eb2ca4eeb0356a5425e63a3e7fcb0ec6c155c
+            official_sha256: 3d9e5f106b7844a306f6b7041075c47510693b62b3aff3b37d69edb99e5d2520
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Download the build and the official packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          SERVER: https://github.com/rustdesk/rustdesk-server/releases/download/1.1.16/rustdesk-server-linux-${{ matrix.server }}.zip
+        run: |
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "rustdesk-unsigned-linux-$ARCH" --dir built
+          curl -fsSL -o official.deb "https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-$ARCH.deb"
+          curl -fsSL -o server.zip "$SERVER"
+          sha256sum --check --strict <<'SUMS'
+          ${{ matrix.official_sha256 }}  official.deb
+          ${{ matrix.server_sha256 }}  server.zip
+          SUMS
+          unzip -q server.zip -d unpacked
+          mkdir server
+          find unpacked -type f \( -name hbbs -o -name hbbr \) -exec mv {} server/ \;
+          chmod +x server/*
+      - name: Prepare a desktop with a logged-in user
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy xserver-xorg-core xserver-xorg-video-dummy \
+            xserver-xorg-input-libinput lightdm lightdm-gtk-greeter openbox dbus-user-session xdg-utils \
+            desktop-file-utils imagemagick tcpdump rpm
+          sudo useradd --create-home --shell /bin/bash desk
+          sudo mkdir -p /etc/X11/xorg.conf.d /etc/lightdm/lightdm.conf.d
+          sudo tee /etc/X11/xorg.conf.d/10-dummy.conf >/dev/null <<'CONF'
+          Section "Device"
+            Identifier "dummy"
+            Driver "dummy"
+            VideoRam 65536
+          EndSection
+          Section "Monitor"
+            Identifier "monitor"
+            HorizSync 5.0-1000.0
+            VertRefresh 5.0-200.0
+          EndSection
+          Section "Screen"
+            Identifier "screen"
+            Device "dummy"
+            Monitor "monitor"
+            DefaultDepth 24
+            SubSection "Display"
+              Depth 24
+              Modes "1280x800"
+            EndSubSection
+          EndSection
+          CONF
+          sudo tee /etc/lightdm/lightdm.conf.d/50-test.conf >/dev/null <<'CONF'
+          [Seat:*]
+          autologin-user=desk
+          autologin-session=openbox
+          user-session=openbox
+          CONF
+          sudo systemctl restart lightdm
+          for _ in {1..30}; do
+            if loginctl list-sessions --no-legend | grep -q desk; then break; fi
+            sleep 1
+          done
+          loginctl list-sessions
+          loginctl list-sessions --no-legend | grep desk
+      - name: Make the packages, this version and a later one
+        run: |
+          python3 -c 'import sys; sys.path.insert(0, "tools"); import make_placeholder_icons as m; open("icon.png", "wb").write(m.as_png(m.render(256)))'
+          awk '/^revision = /{$3 += 1} {print}' engine.toml > later.toml
+          for settings in engine later; do
+            python3 linux_package.py --deb built/*.deb --config tests/windows/test-a.txt --icon icon.png \
+              --settings "$settings.toml" --out "packages/$settings"
+          done
+          ls -l packages/*
+      - name: Install and use it
+        run: |
+          sudo python3 tests/linux/smoke.py --first packages/engine/*.deb --second packages/later/*.deb \
+            --official official.deb --server server --user desk --out smoke
+      - name: Keep the evidence
+        if: always()
+        run: sudo chown -R "$USER" smoke
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always()
+        with:
+          name: linux-smoke-${{ inputs.run_id }}-${{ matrix.arch }}
+          path: |
+            smoke
+            !smoke/work
+          retention-days: 14
+      - name: Install the .rpm on Fedora and openSUSE
+        if: always()
+        run: |
+          status=0
+          for image in fedora:latest opensuse/tumbleweed:latest; do
+            echo "== $image"
+            docker run --rm --volume "$PWD:/kit:ro" "$image" \
+              bash -c '/bin/bash /kit/tests/linux/rpm.sh /kit/packages/engine/*.rpm /kit/packages/later/*.rpm' || status=1
+          done
+          exit "$status"
