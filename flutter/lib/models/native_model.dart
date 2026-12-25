@@ -236,7 +236,9 @@ class PlatformFFI {
       await _ffiBind.mainSetHomeDir(home: _homeDir);
       await _ffiBind.mainInit(
         appDir: _dir,
-        customClientConfig: '',
+        customClientConfig: isAndroid
+            ? (await rootBundle.loadString('assets/custom.txt')).trim()
+            : '',
       );
     } catch (e) {
       debugPrintStack(label: 'initialize failed: $e');

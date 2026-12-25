@@ -253,7 +253,9 @@ class MainService : Service() {
         val configPath = prefs.getString(KEY_APP_DIR_CONFIG_PATH, "") ?: ""
         val homePath = applicationContext.getExternalFilesDir(null)?.absolutePath
             ?: applicationContext.filesDir.absolutePath
-        FFI.startServer(configPath, homePath, "")
+        val customConfig = assets.open("flutter_assets/assets/custom.txt")
+            .bufferedReader().use { it.readText().trim() }
+        FFI.startServer(configPath, homePath, customConfig)
         FFI.setInputServiceOpen(InputService.isOpen)
 
         createForegroundNotification()
