@@ -38,7 +38,7 @@ jobs:
       - name: Prepare the computer to be controlled
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy xvfb x11-xserver-utils xdotool ./official.deb
+          sudo apt-get install -qy xvfb x11-xserver-utils xdotool xinput ./official.deb
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
       - name: Start the emulator

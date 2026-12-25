@@ -54,7 +54,11 @@ The `app-name` in lower case has to be the `url_scheme` in `engine.toml`, otherw
 
 ## Test a build
 
-The `Engine smoke test` workflow takes the run ID of a finished Windows build. On a clean Windows machine it installs the engine with a test config, enrols it, opens a real remote session to it, swaps the config, updates and uninstalls. The test configs in `tests/windows/` only name 127.0.0.1.
+The `Engine smoke test` workflow takes the run ID of a finished Windows build. On a clean Windows machine it installs the engine with a test config, enrols it, opens a real remote session to it, swaps the config, updates and uninstalls.
+
+The `Android smoke test` workflow takes the run ID of a finished Android build. In an emulator it checks the name, the application ID and the links, installs the app next to the official one, makes sure that a forged config is ignored, then opens a `trajisdesk://` link and controls a Linux desktop with a finger and a keyboard.
+
+The test configs in `tests/windows/` and `tests/android/` only name 127.0.0.1.
 
 ## Safety
 

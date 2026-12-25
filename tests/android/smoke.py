@@ -6,7 +6,7 @@ The app only talks to this machine, which the emulator reaches through adb.
 
   python smoke.py --apk built.apk --official official.apk --build-tools <dir> --out <folder>
 
-Needs a running emulator, an X server on $DISPLAY and xdotool.
+Needs a running emulator, an X server on $DISPLAY, xdotool and xinput.
 test.txt is a config signed for the public key in engine.toml.
 """
 
@@ -84,14 +84,18 @@ def package(built: Path, config: str, name: str, tools: Path, work: Path) -> Pat
     return aligned
 
 
-def nodes() -> list[tuple[str, tuple[int, int, int, int]]]:
-    """Every text on the screen with its box. Flutter puts its texts into content-desc."""
+def elements() -> list[ET.Element]:
     raw = adb("exec-out", "uiautomator", "dump", "/dev/tty", ok=False)
     start, end = raw.find("<?xml"), raw.rfind("</hierarchy>")
     if start < 0 or end < 0:
         return []
+    return list(ET.fromstring(raw[start : end + len("</hierarchy>")]).iter("node"))
+
+
+def nodes() -> list[tuple[str, tuple[int, int, int, int]]]:
+    """Every text on the screen with its box. Flutter puts its texts into content-desc."""
     found = []
-    for node in ET.fromstring(raw[start : end + len("</hierarchy>")]).iter("node"):
+    for node in elements():
         text = node.get("content-desc") or node.get("text") or ""
         if text:
             found.append((text, tuple(int(n) for n in re.findall(r"\d+", node.get("bounds", "")))))
@@ -171,8 +175,59 @@ def listening() -> bool:
     return f":{PORT} " in run("ss", "-ltn")
 
 
-def mouse() -> str:
-    return run("xdotool", "getmouselocation")
+def mouse() -> tuple[int, int]:
+    x, y = re.findall(r"\d+", run("xdotool", "getmouselocation"))[:2]
+    return int(x), int(y)
+
+
+def finger(*path: tuple[int, int]) -> None:
+    """Move one finger along the path, from the kernel of the emulated phone upwards.
+
+    Not with "adb shell input": Flutter sees two fingers in what that command injects.
+    """
+    for x, y in path:
+        adb("emu", "event", "mouse", x, y, 0, 1)
+        time.sleep(0.04)
+    adb("emu", "event", "mouse", *path[-1], 0, 0)
+
+
+def use_finger_and_keyboard(out: Path) -> None:
+    log = out / "input.log"
+
+    def received(event: str, detail: int):
+        pattern = rf"{event}\)\s+device: .*\s+(?:time: .*\s+)?detail: {detail}\b"
+        return re.search(pattern, log.read_text(encoding="utf-8", errors="replace"))
+
+    run("xdotool", "mousemove", 300, 300)
+    with log.open("wb") as f:
+        listener = subprocess.Popen(["stdbuf", "-oL", "xinput", "test-xi2", "--root"], stdout=f, stderr=f)
+    try:
+        time.sleep(1)
+        before = mouse()
+
+        def moved():
+            finger(*((300 + 40 * i, 1050 + 35 * i) for i in range(12)))
+            time.sleep(1)
+            x, y = mouse()
+            return x > before[0] + 50 and y > before[1] + 50
+
+        check("a finger moves the remote mouse", wait_for(moved, 20), f"{before} -> {mouse()}")
+
+        def clicked():
+            finger((540, 1260))
+            time.sleep(1)
+            return received("RawButtonPress", 1)
+
+        check("a tap clicks on the computer", wait_for(clicked, 20))
+
+        def typed():
+            adb("shell", "input", "keyevent", "KEYCODE_K")
+            time.sleep(1)
+            return received("RawKeyPress", 45)  # K in the usual evdev layout
+
+        check("a key on the phone arrives on the computer", wait_for(typed, 20))
+    finally:
+        listener.terminate()
 
 
 def control(app_id: str, link: str, out: Path) -> None:
@@ -185,15 +240,7 @@ def control(app_id: str, link: str, out: Path) -> None:
     share = open_link(link)
     picture(out, "3-session")
     if check("a link starts a session, the picture arrives", share > 0.1, f"{share:.0%} of the screen"):
-        run("xdotool", "mousemove", "300", "300")
-        time.sleep(2)
-        before = mouse()
-
-        def moved():
-            adb("shell", "input", "swipe", 400, 900, 700, 1200, 500)
-            return mouse() != before and mouse()
-
-        check("a finger moves the remote mouse", wait_for(moved, 20), f"{before} -> {mouse()}")
+        use_finger_and_keyboard(out)
         picture(out, "4-control")
     check("closing the app ends the session", close_app(app_id))
     share = open_link(link)
@@ -237,9 +284,16 @@ def use(args: argparse.Namespace, out: Path, work: Path) -> None:
     texts = [t for t, _ in nodes()]
     check("has no page to share its own screen", texts and not any("Share screen" in t for t in texts), texts)
 
-    settings = find("Settings")
-    if check("settings page", settings):
-        tap(settings)
+    def settings_page():
+        """A single tap right after the start can get lost, so tap until the tab is selected."""
+        if any(e.get("selected") == "true" and e.get("content-desc", "").startswith("Settings") for e in elements()):
+            return True
+        tab = find("Settings\nTab")
+        if tab:
+            tap(tab)
+        return False
+
+    if check("settings page", wait_for(settings_page, 60)):
         notice = None
         for _ in range(12):
             notice = find("Source code (AGPL-3.0)")
@@ -249,7 +303,7 @@ def use(args: argparse.Namespace, out: Path, work: Path) -> None:
         picture(out, "2-settings")
         check("modification notice and link", notice and "Modified version of RustDesk" in " ".join(t for t, _ in nodes()))
         texts = " ".join(t for t, _ in nodes())
-        check("version is shown", "1." in texts)
+        check("version is shown", re.search(r"Version: \d+\.\d+\.\d+", texts))
 
     password = secrets.token_hex(6)
     start_peer(password, out / "peer.log")
