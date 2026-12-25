@@ -1,2 +1,3 @@
-# Only make_workflow.py needs this; patch_engine.py uses the standard library.
-PyYAML==6.0.5
+# patch_engine.py only uses the standard library.
+PyYAML==6.0.5  # make_workflow.py
+Brotli==1.2.0  # assist_package.py

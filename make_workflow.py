@@ -4,7 +4,8 @@
 Upstream pins toolchains and download hashes in its own workflow and changes
 them between releases. Deriving ours from the same file keeps them in step.
 
-There is one workflow for each platform: the unsigned Windows x64 folder, the Android
+There is one workflow for each platform: the unsigned Windows x64 folder and the template
+for a program in a single file, the Android
 app, the Linux package and the macOS app. They are separate so that one platform can fail
 without the others. They use no repository secrets and publish nothing; signing and our
 own packages happen elsewhere.
@@ -29,6 +30,14 @@ BRIDGE = "generate-bridge"
 TOPMOST = "build-RustDeskTempTopMostWindow"
 WINDOWS = "build-for-windows-flutter"
 WINDOWS_LAST_STEP = "Upload unsigned"
+# Upstream's program that unpacks and starts a client in a single file. Theirs already holds most
+# of the client. Ours is empty: assist_package.py adds everything after it has been signed.
+TEMPLATE = ("Build template packer", "Upload unsigned template packer")
+TEMPLATE_SOURCE = (
+    "python3 ./generate.py -f ../../rustdesk/ ",
+    "mkdir ../../no-content && touch ../../no-content/rustdesk.exe\n"
+    "python3 ./generate.py -f ../../no-content/ ",
+)
 ANDROID = "build-rustdesk-android"
 ANDROID_LAST_STEP = "Build rustdesk"
 # arm64 is what phones use; x86_64 only serves to test in an emulator.
@@ -42,12 +51,9 @@ MACOS_LAST_STEP = "Upload unsigned macOS app"
 # Set from a secret upstream. The steps that ask for it sign with upstream's certificate.
 MACOS_CERTIFICATE = "MACOS_P12_BASE64"
 # Homebrew has no ready-made LLVM for Intel Macs any more and would compile it for hours.
-# The build only needs its libclang, which Xcode has too.
+# The build only needs its libclang, which Xcode has too. Upstream left it out after 1.5.5.
 MACOS_TOOLS = "Install build runtime"
-MACOS_LLVM = (
-    "brew install llvm create-dmg\n",
-    'if [ "$(uname -m)" = arm64 ]; then brew install llvm; fi\nbrew install create-dmg\n',
-)
+MACOS_LLVM = ("brew install llvm create-dmg\n", "brew install create-dmg\n")
 
 # GitHub's Windows images lost unzip in December 2026, and the Flutter action then
 # fails while reporting success. Upstream added this same step after 1.5.5.
@@ -136,7 +142,14 @@ def windows_jobs(jobs: dict) -> dict:
     matrix = windows["strategy"]["matrix"]
     matrix["job"] = _only(matrix["job"], "arch", "x86_64", WINDOWS)
     last = _index_of(windows, WINDOWS_LAST_STEP, WINDOWS)
-    windows["steps"] = [*windows["steps"][:last], NO_PRINTER_STEP, windows["steps"][last]]
+    build, upload = (windows["steps"][_index_of(windows, name, WINDOWS)] for name in TEMPLATE)
+    if build["run"].count(TEMPLATE_SOURCE[0]) != 1 or "--exclude-exe" not in build["run"]:
+        raise WorkflowError(f"{WINDOWS}: {TEMPLATE[0]!r} no longer works as expected")
+    build["run"] = build["run"].replace(*TEMPLATE_SOURCE)
+    # Upstream only makes it when it can sign the files inside.
+    for step in (build, upload):
+        step.pop("if", None)
+    windows["steps"] = [*windows["steps"][:last], NO_PRINTER_STEP, windows["steps"][last], build, upload]
     if UNZIP_STEP["name"] not in [step.get("name") for step in windows["steps"]]:
         windows["steps"].insert(0, UNZIP_STEP)
     return {BRIDGE: _bridge(jobs), TOPMOST: topmost, WINDOWS: windows}
@@ -185,9 +198,9 @@ def macos_jobs(jobs: dict) -> dict:
     macos = copy.deepcopy(jobs[MACOS])
     macos["needs"] = [BRIDGE]
     tools = macos["steps"][_index_of(macos, MACOS_TOOLS, MACOS)]
-    if tools["run"].count(MACOS_LLVM[0]) != 1:
-        raise WorkflowError(f"{MACOS}: {MACOS_TOOLS!r} no longer installs LLVM as expected")
     tools["run"] = tools["run"].replace(*MACOS_LLVM)
+    if re.search(r"^\s*brew install\b.*\bllvm", tools["run"], re.MULTILINE):
+        raise WorkflowError(f"{MACOS}: {MACOS_TOOLS!r} installs LLVM in a new way")
     last = _index_of(macos, MACOS_LAST_STEP, MACOS)
     macos["steps"] = [s for s in macos["steps"][: last + 1] if MACOS_CERTIFICATE not in str(s.get("if"))]
     return {BRIDGE: _bridge(jobs), MACOS: macos}

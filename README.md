@@ -44,6 +44,15 @@ python make_workflow.py --tree <rustdesk checkout>
 
 **Windows:** before installing, put `custom.txt` into the compiled folder and rename `rustdesk.exe` to the `app-name` in it, for example `TrajisDesk.exe`. Then run `TrajisDesk.exe --silent-install`. The installer copies the folder as it is, so without the new name the service does not start.
 
+**Windows, for a single support session:** RustDesk has a program that unpacks and starts a client from a single file (`libs/portable`). The build also makes it without any content, as the artifact `rustdesk-unsigned-packer-template-x86_64`. This script puts the compiled folder and a config into it, and replaces the icon and file details. It has to run on Windows:
+
+```
+python assist_package.py --template rustdesk-template-x86_64.exe --engine <compiled folder> \
+    --upstream-version 1.5.5 --config custom.txt --out TrajisAssist.exe
+```
+
+The config needs `conn-type` `incoming`, `disable-installation` `Y` and the `assist_name` of `engine.toml` as `app-name`, so that it does not share settings with an installed client. Keep the file name: RustDesk also reads a server and options from it.
+
 **Android:** the build signs the app with a throwaway key and leaves the placeholder in it, so it is a plain client without our settings. Put your config in, then align and sign the app with your own key:
 
 ```
@@ -73,7 +82,7 @@ The `app-name` in lower case has to be the `url_scheme` in `engine.toml`, otherw
 
 ## Test a build
 
-The `Engine smoke test` workflow takes the run ID of a finished Windows build. On a clean Windows machine it installs the engine with a test config, enrols it, opens a real remote session to it, swaps the config, updates and uninstalls.
+The `Engine smoke test` workflow takes the run ID of a finished Windows build. On a clean Windows machine it installs the engine with a test config, enrols it, opens a real remote session to it, swaps the config, updates and uninstalls. On a second machine it opens the program for a support session as a user without administrator rights, connects with the password on the screen, and checks that closing the window ends everything.
 
 The `Android smoke test` workflow takes the run ID of a finished Android build. In an emulator it checks the name, the application ID and the links, installs the app next to the official one, makes sure that a forged config is ignored, then opens a `trajisdesk://` link and controls a Linux desktop with a finger and a keyboard.
 

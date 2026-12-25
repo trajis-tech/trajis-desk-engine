@@ -278,6 +278,13 @@ jobs:
       - {name: Build rustdesk, run: "one\\ntwo"}
       - {name: Upload unsigned, if: "env.UPLOAD_ARTIFACT == 'true'"}
       - {name: Sign rustdesk files, run: "${{ secrets.SIGN_SECRET_KEY }}"}
+      - name: Build template packer
+        if: "env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'"
+        run: |
+          pushd ./libs/portable
+          python3 ./generate.py -f ../../rustdesk/ -e rustdesk.exe --exclude-exe
+      - {name: Upload unsigned template packer, if: "env.SIGN_BASE_URL != '-2'", uses: actions/upload-artifact@pinned}
+      - {name: Build self-extracted executable, run: other}
   build-rustdesk-android:
     needs: [generate-bridge]
     strategy: {matrix: {job: [{arch: aarch64}, {arch: armv7}, {arch: x86_64}]}}
@@ -321,7 +328,15 @@ def test_workflow_has_no_secrets_and_stops_at_the_unsigned_upload():
         "Build rustdesk",
         "Leave out the prebuilt printer files",
         "Upload unsigned",
+        "Build template packer",
+        "Upload unsigned template packer",
     ]
+    # The template is empty, and does not depend on a signing service.
+    assert steps[-2]["run"].splitlines()[1:] == [
+        "mkdir ../../no-content && touch ../../no-content/rustdesk.exe",
+        "python3 ./generate.py -f ../../no-content/ -e rustdesk.exe --exclude-exe",
+    ]
+    assert not any("if" in s for s in steps[-2:])
     assert doc["env"] == {"VERSION": "1.5.5", "UPLOAD_ARTIFACT": "true"}
     assert doc["on"]["push"]["tags"] == ["*-trajis.*"]
     assert doc["permissions"] == {"contents": "read"}
@@ -364,13 +379,11 @@ def test_macos_workflow_leaves_out_upstreams_signing():
     ]
 
 
-def test_macos_workflow_does_not_compile_llvm_on_intel():
-    job = yaml.safe_load(make_workflow.generate(UPSTREAM_WORKFLOW)[MACOS_YML])["jobs"]["build-for-macOS"]
-    assert job["steps"][0]["run"].splitlines() == [
-        'if [ "$(uname -m)" = arm64 ]; then brew install llvm; fi',
-        "brew install create-dmg",
-        "other",
-    ]
+def test_macos_workflow_does_not_compile_llvm():
+    # Newer versions of upstream do not install it either.
+    for text in (UPSTREAM_WORKFLOW, UPSTREAM_WORKFLOW.replace("install llvm create-dmg", "install create-dmg")):
+        job = yaml.safe_load(make_workflow.generate(text)[MACOS_YML])["jobs"]["build-for-macOS"]
+        assert job["steps"][0]["run"].splitlines() == ["brew install create-dmg", "other"]
     text = UPSTREAM_WORKFLOW.replace("brew install llvm create-dmg", "brew install llvm@23")
     with pytest.raises(make_workflow.WorkflowError, match="LLVM"):
         make_workflow.generate(text)

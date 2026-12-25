@@ -18,5 +18,10 @@ url_scheme = "trajisdesk"
 # recording, to it. It differs from the ID that a client around the engine would use.
 macos_bundle_id = "com.trajis.desk.engine"
 
+# The program for a single support session, which is not installed. The name is the app-name of
+# its signed config, and differs from the installed program so that the two do not share settings.
+assist_name = "TrajisAssist"
+assist_description = "Trajis Assist (modified RustDesk)"
+
 # Raise when the engine changes without a new upstream version.
-revision = 6
+revision = 7

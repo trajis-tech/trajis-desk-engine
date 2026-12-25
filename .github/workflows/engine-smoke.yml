@@ -1,6 +1,7 @@
 name: Engine smoke test
 run-name: Smoke test of build ${{ inputs.run_id }}
 # Installs a finished "Trajis Windows build" on a clean machine and opens a remote session to it.
+# On another machine it does the same with the program for a single support session.
 on:
   workflow_dispatch:
     inputs:
@@ -42,4 +43,39 @@ jobs:
           path: |
             smoke
             !smoke/work
+          retention-days: 14
+  assist:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Download the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          gh run download $env:RUN_ID --repo ${{ github.repository }} --name rustdesk-unsigned-windows-x86_64 --dir engine
+          gh run download $env:RUN_ID --repo ${{ github.repository }} --name rustdesk-unsigned-packer-template-x86_64 --dir template
+      - name: Download the official ID and relay server
+        run: |
+          Invoke-WebRequest -Uri https://github.com/rustdesk/rustdesk-server/releases/download/1.1.16/rustdesk-server-windows-x86_64-unsigned.zip -OutFile server.zip
+          if ((Get-FileHash server.zip -Algorithm SHA256).Hash -ne 'b865a3a62fc8755b45480c508f1c4871c3338590408dda8c58c7e9c373b7adb0') { throw 'server.zip: SHA-256 mismatch' }
+          Expand-Archive server.zip -DestinationPath server
+          $hbbs = Get-ChildItem server -Recurse -Filter hbbs.exe | Select-Object -First 1
+          "SERVER_DIR=$($hbbs.DirectoryName)" >> $env:GITHUB_ENV
+      - run: python -m pip install --quiet -r requirements.txt
+      - name: Get help with the program that is not installed
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/windows/assist.py --engine engine --template template/rustdesk-template-x86_64.exe --server $env:SERVER_DIR --out assist
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: assist-${{ inputs.run_id }}
+          path: |
+            assist
+            !assist/work
           retention-days: 14

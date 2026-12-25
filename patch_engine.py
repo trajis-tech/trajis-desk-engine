@@ -44,6 +44,7 @@ KIT_FILES = (
     "patch_engine.py",
     "make_workflow.py",
     "apk_config.py",
+    "assist_package.py",
     "package_common.py",
     "linux_package.py",
     "mac_package.py",
@@ -94,6 +95,8 @@ class EngineConfig:
     publisher: str
     product_name: str
     file_description: str
+    assist_name: str
+    assist_description: str
     public_repo: str
     config_public_key: str
     android_application_id: str
@@ -111,6 +114,8 @@ def load_config(path: Path) -> EngineConfig:
         publisher=raw["publisher"],
         product_name=raw["product_name"],
         file_description=raw["file_description"],
+        assist_name=raw["assist_name"],
+        assist_description=raw["assist_description"],
         public_repo=raw["public_repo"].rstrip("/"),
         config_public_key=raw["config_public_key"],
         android_application_id=raw["android_application_id"],
@@ -118,7 +123,7 @@ def load_config(path: Path) -> EngineConfig:
         url_scheme=raw["url_scheme"],
         revision=int(raw["revision"]),
     )
-    for name in ("publisher", "product_name", "file_description"):
+    for name in ("publisher", "product_name", "file_description", "assist_description"):
         if not SAFE_TEXT.fullmatch(getattr(cfg, name)):
             raise PatchError(f"engine.{name} contains unsupported characters")
     if not SAFE_URL.fullmatch(cfg.public_repo):
@@ -128,6 +133,9 @@ def load_config(path: Path) -> EngineConfig:
             raise PatchError(f"engine.{name} must look like com.example.app")
     if not SAFE_SCHEME.fullmatch(cfg.url_scheme):
         raise PatchError("engine.url_scheme must be lower-case letters and digits")
+    # With the same name, it would use the settings of the installed program.
+    if not SAFE_SCHEME.fullmatch(cfg.assist_name.lower()) or cfg.assist_name.lower() == cfg.url_scheme:
+        raise PatchError("engine.assist_name must be letters and digits, and not the installed program's name")
     try:
         key = base64.b64decode(cfg.config_public_key, validate=True)
     except (binascii.Error, ValueError) as exc:
