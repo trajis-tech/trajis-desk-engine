@@ -295,11 +295,13 @@ def use(args: argparse.Namespace, out: Path, work: Path) -> None:
 
     if check("settings page", wait_for(settings_page, 60)):
         notice = None
-        for _ in range(12):
+        for _ in range(16):
             notice = find("Source code (AGPL-3.0)")
             if notice:
                 break
-            adb("shell", "input", "swipe", 500, 1600, 500, 600, 300)
+            # Shortly after the start the app can go back to its first tab by itself.
+            if settings_page():
+                adb("shell", "input", "swipe", 500, 1600, 500, 600, 300)
         picture(out, "2-settings")
         check("modification notice and link", notice and "Modified version of RustDesk" in " ".join(t for t, _ in nodes()))
         texts = " ".join(t for t, _ in nodes())
