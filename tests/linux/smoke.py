@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import os
 import pwd
 import re
@@ -38,6 +39,8 @@ EXE = Path("/usr/bin") / NAME
 SHARE = Path("/usr/share") / NAME
 CONFIG = SHARE / "custom.txt"
 CONFIG_A, CONFIG_B = (TESTS / f"windows/test-{x}.txt" for x in "ab")
+# One package for all customers: its servers can be changed, the ones of the other two cannot.
+CONFIG_GENERAL = TESTS / "windows/test-general.txt"
 API_A, API_B, DIRECT_PORT = 21121, 21122, 21200
 
 
@@ -212,6 +215,7 @@ def use(args: argparse.Namespace, out: Path, work: Path) -> None:
     check("new config takes effect", wait_for(lambda: seen("/api/heartbeat", API_B, id=device_id), 90))
     check("old server is no longer used", not seen("/api/heartbeat", API_A, since=start + 30))
     check("ID survives a config change", engine("--get-id") == device_id)
+    general_package(args.user, device_id)
 
     # Update: install the next version over this one
     before = processes("--server")
@@ -239,6 +243,41 @@ def use(args: argparse.Namespace, out: Path, work: Path) -> None:
     left = [str(p) for p in (EXE, SHARE, Path(f"/usr/lib/systemd/system/{NAME}.service")) if os.path.lexists(p)]
     check("uninstalls", not left and not processes("--server"), left)
     check("leaves RustDesk alone", service_state("rustdesk") == "active" and Path("/usr/bin/rustdesk").exists())
+
+
+def use_config(config: Path) -> float:
+    shutil.copyfile(config, CONFIG)
+    start = time.monotonic()
+    run("systemctl", "restart", NAME)
+    return start
+
+
+def general_package(user: str, device_id: str) -> None:
+    """Point the package that everybody gets to the servers of one customer."""
+    start = use_config(CONFIG_GENERAL)
+    check("general config uses the shared servers", wait_for(lambda: seen("/api/heartbeat", API_A, since=start, id=device_id), 90))
+    # The text that members copy from the web page, see config_string() of trajis-desk-saas
+    servers = {"host": "127.0.0.1:21116", "relay": "127.0.0.1:21117", "api": f"http://127.0.0.1:{API_B}", "key": "TEST-B"}
+    text = base64.urlsafe_b64encode(json.dumps(servers, separators=(",", ":")).encode()).decode()[::-1]
+    names = {"host": "custom-rendezvous-server", "relay": "relay-server", "api": "api-server", "key": "key"}
+
+    def taken_over() -> bool:
+        return all(engine("--option", option) == servers[name] for name, option in names.items())
+
+    run("runuser", "-u", user, "--", EXE, "--config", text, ok=False, timeout=90)
+    check("only administrators can change its servers", not taken_over())
+    start = time.monotonic()
+    engine("--config", text)
+    check("--config changes its servers", wait_for(taken_over, 30), {o: engine("--option", o) for o in names.values()})
+    check("it reports to the new servers", wait_for(lambda: seen("/api/heartbeat", API_B, since=start, id=device_id), 90))
+    start = use_config(CONFIG_GENERAL)
+    check("and still does after a restart", wait_for(lambda: seen("/api/heartbeat", API_B, since=start, id=device_id), 90))
+    check("no longer to the shared ones", not seen("/api/heartbeat", API_A, since=start))
+
+    start = use_config(CONFIG_B)
+    engine("--config", text)
+    check("a locked config wins over changed servers", engine("--option", "key") != servers["key"], engine("--option", "key"))
+    check("works with the locked config again", wait_for(lambda: seen("/api/heartbeat", API_B, since=start, id=device_id), 90))
 
 
 def keep_logs(out: Path, user: str) -> None:
