@@ -41,6 +41,8 @@ jobs:
           tag=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json headBranch --jq .headBranch)
           git clone --quiet --depth 1 --branch "$tag" "https://github.com/$GITHUB_REPOSITORY.git" tree
       - name: Make the images, this version and a later one
+        # Takes half a minute, or hangs when the disk image program of the runner does.
+        timeout-minutes: 10
         run: |
           python3 -c 'import sys; sys.path.insert(0, "tools"); import make_placeholder_icons as m; open("icon.png", "wb").write(m.as_png(m.render(256)))'
           awk '/^revision = /{$3 += 1} {print}' engine.toml > later.toml
