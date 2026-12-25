@@ -286,9 +286,30 @@ jobs:
       - {name: Sign app APK, with: {key: "${{ secrets.ANDROID_SIGNING_KEY }}"}}
       - {name: Upload Artifacts, uses: actions/upload-artifact@pinned}
       - {name: Publish unsigned apk package, uses: softprops/action-gh-release@pinned}
+  build-rustdesk-linux:
+    needs: [generate-bridge]
+    runs-on: "${{ matrix.job.on }}"
+    strategy: {matrix: {job: [{arch: x86_64, on: ubuntu-22.04}, {arch: aarch64, on: ubuntu-22.04-arm}]}}
+    steps:
+      - {name: Build rustdesk, run: build}
+      - {name: Check the deb carries libdrmtap, run: check}
+      - {name: Publish debian/rpm package, uses: softprops/action-gh-release@pinned}
+      - {name: Upload deb, uses: actions/upload-artifact@pinned}
+      - {name: Build archlinux package, run: makepkg}
+  build-for-macOS:
+    needs: [generate-bridge]
+    strategy: {matrix: {job: [{arch: x86_64}, {arch: aarch64}]}}
+    steps:
+      - {name: Import the codesign cert, if: "env.MACOS_P12_BASE64 != null", with: {p12: "${{ secrets.MACOS_P12 }}"}}
+      - {name: Build rustdesk, run: build}
+      - {name: Upload unsigned macOS app, uses: actions/upload-artifact@pinned}
+      - {name: Codesign app, if: "env.MACOS_P12_BASE64 != null", run: "${{ secrets.MACOS_P12_PASSWORD }}"}
+      - {name: Publish DMG package, uses: softprops/action-gh-release@pinned}
 """
 WINDOWS_YML = ".github/workflows/trajis-windows.yml"
 ANDROID_YML = ".github/workflows/trajis-android.yml"
+LINUX_YML = ".github/workflows/trajis-linux.yml"
+MACOS_YML = ".github/workflows/trajis-macos.yml"
 
 
 def test_workflow_has_no_secrets_and_stops_at_the_unsigned_upload():
@@ -318,6 +339,24 @@ def test_android_workflow_only_uploads_the_unsigned_app():
     ]
     assert job["steps"][-1]["uses"] == "actions/upload-artifact@pinned"
     assert doc["permissions"] == {"contents": "read"}
+
+
+def test_linux_workflow_uploads_the_checked_package_for_both_processors():
+    text = make_workflow.generate(UPSTREAM_WORKFLOW)[LINUX_YML]
+    job = yaml.safe_load(text)["jobs"]["build-rustdesk-linux"]
+    assert [s["name"] for s in job["steps"]] == [
+        "Build rustdesk",
+        "Check the deb carries libdrmtap",
+        "Upload the package under upstream's names",
+    ]
+    assert len(job["strategy"]["matrix"]["job"]) == 2
+    # Written as true, the key that names the machine would be lost.
+    assert "'on': ubuntu-22.04-arm" in text and "true: ubuntu" not in text
+
+
+def test_macos_workflow_leaves_out_upstreams_signing():
+    job = yaml.safe_load(make_workflow.generate(UPSTREAM_WORKFLOW)[MACOS_YML])["jobs"]["build-for-macOS"]
+    assert [s["name"] for s in job["steps"]] == ["Build rustdesk", "Upload unsigned macOS app"]
 
 
 def test_workflow_keeps_upstreams_own_unzip_step():

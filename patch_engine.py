@@ -44,6 +44,9 @@ KIT_FILES = (
     "patch_engine.py",
     "make_workflow.py",
     "apk_config.py",
+    "package_common.py",
+    "linux_package.py",
+    "mac_package.py",
     "engine.toml",
     "README.md",
     "requirements.txt",
@@ -94,6 +97,7 @@ class EngineConfig:
     public_repo: str
     config_public_key: str
     android_application_id: str
+    macos_bundle_id: str
     url_scheme: str
     revision: int
 
@@ -110,6 +114,7 @@ def load_config(path: Path) -> EngineConfig:
         public_repo=raw["public_repo"].rstrip("/"),
         config_public_key=raw["config_public_key"],
         android_application_id=raw["android_application_id"],
+        macos_bundle_id=raw["macos_bundle_id"],
         url_scheme=raw["url_scheme"],
         revision=int(raw["revision"]),
     )
@@ -118,8 +123,9 @@ def load_config(path: Path) -> EngineConfig:
             raise PatchError(f"engine.{name} contains unsupported characters")
     if not SAFE_URL.fullmatch(cfg.public_repo):
         raise PatchError("engine.public_repo must be a plain https URL")
-    if not SAFE_APPLICATION_ID.fullmatch(cfg.android_application_id):
-        raise PatchError("engine.android_application_id must look like com.example.app")
+    for name in ("android_application_id", "macos_bundle_id"):
+        if not SAFE_APPLICATION_ID.fullmatch(getattr(cfg, name)):
+            raise PatchError(f"engine.{name} must look like com.example.app")
     if not SAFE_SCHEME.fullmatch(cfg.url_scheme):
         raise PatchError("engine.url_scheme must be lower-case letters and digits")
     try:

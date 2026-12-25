@@ -4,9 +4,10 @@
 Upstream pins toolchains and download hashes in its own workflow and changes
 them between releases. Deriving ours from the same file keeps them in step.
 
-One workflow builds the unsigned Windows x64 folder, the other the Android app.
-They are separate so that one platform can fail without the other. They use no
-repository secrets and publish nothing; signing happens elsewhere.
+There is one workflow for each platform: the unsigned Windows x64 folder, the Android
+app, the Linux package and the macOS app. They are separate so that one platform can fail
+without the others. They use no repository secrets and publish nothing; signing and our
+own packages happen elsewhere.
 
 Usage:
   python make_workflow.py --tree PATH
@@ -32,6 +33,14 @@ ANDROID = "build-rustdesk-android"
 ANDROID_LAST_STEP = "Build rustdesk"
 # arm64 is what phones use; x86_64 only serves to test in an emulator.
 ANDROID_ARCHS = ("aarch64", "x86_64")
+LINUX = "build-rustdesk-linux"
+# The step after it publishes a release. Up to here the package is built and checked.
+LINUX_LAST_STEP = "Check the deb carries libdrmtap"
+LINUX_UPLOAD = "Upload deb"
+MACOS = "build-for-macOS"
+MACOS_LAST_STEP = "Upload unsigned macOS app"
+# Set from a secret upstream. The steps that ask for it sign with upstream's certificate.
+MACOS_CERTIFICATE = "MACOS_P12_BASE64"
 
 # GitHub's Windows images lost unzip in December 2026, and the Flutter action then
 # fails while reporting success. Upstream added this same step after 1.5.5.
@@ -87,7 +96,8 @@ def _only(items: list[dict], key: str, value: str, what: str) -> list[dict]:
 def _strip_inputs(node):
     """The build always runs in upstream's 'publishing' mode, i.e. without shared caches."""
     if isinstance(node, dict):
-        return {k: _strip_inputs(v) for k, v in node.items()}
+        # YAML 1.1 reads a key called "on" as true. Upstream's Linux matrix has one.
+        return {"on" if k is True else k: _strip_inputs(v) for k, v in node.items()}
     if isinstance(node, list):
         return [_strip_inputs(v) for v in node]
     if isinstance(node, str):
@@ -146,16 +156,44 @@ def android_jobs(jobs: dict) -> dict:
     return {BRIDGE: _bridge(jobs), ANDROID: android}
 
 
+def linux_jobs(jobs: dict) -> dict:
+    linux = copy.deepcopy(jobs[LINUX])
+    linux["needs"] = [BRIDGE]
+    steps = linux["steps"]
+    # The package under upstream's names. linux_package.py makes ours from its content.
+    upload = {
+        "name": "Upload the package under upstream's names",
+        "uses": steps[_index_of(linux, LINUX_UPLOAD, LINUX)]["uses"],
+        "with": {
+            "name": "rustdesk-unsigned-linux-${{ matrix.job.arch }}",
+            "path": "rustdesk-*-${{ matrix.job.arch }}.deb",
+            "if-no-files-found": "error",
+        },
+    }
+    linux["steps"] = [*steps[: _index_of(linux, LINUX_LAST_STEP, LINUX) + 1], upload]
+    return {BRIDGE: _bridge(jobs), LINUX: linux}
+
+
+def macos_jobs(jobs: dict) -> dict:
+    macos = copy.deepcopy(jobs[MACOS])
+    macos["needs"] = [BRIDGE]
+    last = _index_of(macos, MACOS_LAST_STEP, MACOS)
+    macos["steps"] = [s for s in macos["steps"][: last + 1] if MACOS_CERTIFICATE not in str(s.get("if"))]
+    return {BRIDGE: _bridge(jobs), MACOS: macos}
+
+
 OUTPUTS = {
     ".github/workflows/trajis-windows.yml": ("Trajis Windows build", windows_jobs),
     ".github/workflows/trajis-android.yml": ("Trajis Android build", android_jobs),
+    ".github/workflows/trajis-linux.yml": ("Trajis Linux build", linux_jobs),
+    ".github/workflows/trajis-macos.yml": ("Trajis macOS build", macos_jobs),
 }
 
 
 def generate(upstream_text: str) -> dict[str, str]:
     """Path -> content of every workflow. Raises before anything is written."""
     doc = yaml.safe_load(upstream_text)
-    for name in (BRIDGE, TOPMOST, WINDOWS, ANDROID):
+    for name in (BRIDGE, TOPMOST, WINDOWS, ANDROID, LINUX, MACOS):
         if name not in doc["jobs"]:
             raise WorkflowError(f"upstream workflow has no job {name}")
     env = {

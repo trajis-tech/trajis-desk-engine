@@ -22,14 +22,16 @@ Each engine version is a tag such as `1.5.5-trajis.1`. A tag holds two commits: 
 
 It adds `flutter/assets/custom.txt`, a placeholder for the client config of the Android app.
 
-Upstream's copyright notices stay in place. The product name, server addresses and policies are not in the source; they come from a signed `custom.txt`, a mechanism RustDesk already has. On Windows the file is next to the executable. RustDesk's Android app has no way to receive it, which is why the script changes two files there.
+Upstream's copyright notices stay in place. The product name, server addresses and policies are not in the source; they come from a signed `custom.txt`, a mechanism RustDesk already has. On Windows and Linux the file is next to the executable, on macOS it is in the app's Resources folder. RustDesk's Android app has no way to receive it, which is why the script changes two files there.
+
+Nothing in the source is changed for Linux and macOS. There the program takes its name from the signed config, and the packaging scripts rename the files around it. The Linux package leaves out `libdrmtap`, an optional library that captures the login screen: the program only looks for it in the folder of the official package.
 
 The Windows build leaves out the two prebuilt parts that upstream adds for remote printing, `printer_driver_adapter.dll` and the `drivers` folder. Their source is not in the RustDesk repository, and the first one ends the program when `custom.txt` is signed with a key other than RustDesk's. Remote printing is therefore not available.
 
 ## Build it yourself
 
 1. Check out a tag with submodules: `git clone --recurse-submodules --branch <tag> <this repo>`.
-2. Run the `Trajis Windows build` or `Trajis Android build` workflow in your own fork, or follow its steps locally. They need no secrets.
+2. Run the `Trajis Windows build`, `Trajis Android build`, `Trajis Linux build` or `Trajis macOS build` workflow in your own fork, or follow its steps locally. They need no secrets.
 3. To use your own config, generate an Ed25519 key pair, put the public key in `trajis/engine.toml`, and run the script on a pristine upstream checkout:
 
 ```
@@ -50,7 +52,24 @@ zipalign -P 16 4 unsigned.apk aligned.apk
 apksigner sign --ks my.jks aligned.apk
 ```
 
-The `app-name` in lower case has to be the `url_scheme` in `engine.toml`, otherwise links do not open the app.
+**Linux:** the build makes a package with upstream's names. This script turns it into a `.deb` and an `.rpm` that can be installed next to the official one. It needs `dpkg-deb` and `rpmbuild`:
+
+```
+python linux_package.py --deb rustdesk-1.5.5-x86_64.deb --config custom.txt --icon icon.png --out <folder>
+```
+
+The config is installed as `/usr/share/trajisdesk/custom.txt`. If you change that file, updates keep your version.
+
+**macOS:** this script has to run on a Mac. Without `--identity` the app gets a signature that is only good for tests:
+
+```
+python3 mac_package.py --dmg rustdesk-1.5.5-aarch64.dmg --config custom.txt --icon icon.png \
+    --tree <checkout of the tag> --out <folder> --identity "Developer ID Application: ..."
+```
+
+The config is part of the signed app, so changing it means signing again.
+
+The `app-name` in lower case has to be the `url_scheme` in `engine.toml`, otherwise links do not open the app. The Linux and macOS scripts check this.
 
 ## Test a build
 
