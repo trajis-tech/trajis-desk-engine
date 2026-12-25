@@ -41,6 +41,13 @@ MACOS = "build-for-macOS"
 MACOS_LAST_STEP = "Upload unsigned macOS app"
 # Set from a secret upstream. The steps that ask for it sign with upstream's certificate.
 MACOS_CERTIFICATE = "MACOS_P12_BASE64"
+# Homebrew has no ready-made LLVM for Intel Macs any more and would compile it for hours.
+# The build only needs its libclang, which Xcode has too.
+MACOS_TOOLS = "Install build runtime"
+MACOS_LLVM = (
+    "brew install llvm create-dmg\n",
+    'if [ "$(uname -m)" = arm64 ]; then brew install llvm; fi\nbrew install create-dmg\n',
+)
 
 # GitHub's Windows images lost unzip in December 2026, and the Flutter action then
 # fails while reporting success. Upstream added this same step after 1.5.5.
@@ -177,6 +184,10 @@ def linux_jobs(jobs: dict) -> dict:
 def macos_jobs(jobs: dict) -> dict:
     macos = copy.deepcopy(jobs[MACOS])
     macos["needs"] = [BRIDGE]
+    tools = macos["steps"][_index_of(macos, MACOS_TOOLS, MACOS)]
+    if tools["run"].count(MACOS_LLVM[0]) != 1:
+        raise WorkflowError(f"{MACOS}: {MACOS_TOOLS!r} no longer installs LLVM as expected")
+    tools["run"] = tools["run"].replace(*MACOS_LLVM)
     last = _index_of(macos, MACOS_LAST_STEP, MACOS)
     macos["steps"] = [s for s in macos["steps"][: last + 1] if MACOS_CERTIFICATE not in str(s.get("if"))]
     return {BRIDGE: _bridge(jobs), MACOS: macos}

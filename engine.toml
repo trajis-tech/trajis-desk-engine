@@ -19,4 +19,4 @@ url_scheme = "trajisdesk"
 macos_bundle_id = "com.trajis.desk.engine"
 
 # Raise when the engine changes without a new upstream version.
-revision = 5
+revision = 6

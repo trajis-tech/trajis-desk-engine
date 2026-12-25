@@ -300,6 +300,7 @@ jobs:
     needs: [generate-bridge]
     strategy: {matrix: {job: [{arch: x86_64}, {arch: aarch64}]}}
     steps:
+      - {name: Install build runtime, run: "brew install llvm create-dmg\\nother\\n"}
       - {name: Import the codesign cert, if: "env.MACOS_P12_BASE64 != null", with: {p12: "${{ secrets.MACOS_P12 }}"}}
       - {name: Build rustdesk, run: build}
       - {name: Upload unsigned macOS app, uses: actions/upload-artifact@pinned}
@@ -356,7 +357,23 @@ def test_linux_workflow_uploads_the_checked_package_for_both_processors():
 
 def test_macos_workflow_leaves_out_upstreams_signing():
     job = yaml.safe_load(make_workflow.generate(UPSTREAM_WORKFLOW)[MACOS_YML])["jobs"]["build-for-macOS"]
-    assert [s["name"] for s in job["steps"]] == ["Build rustdesk", "Upload unsigned macOS app"]
+    assert [s["name"] for s in job["steps"]] == [
+        "Install build runtime",
+        "Build rustdesk",
+        "Upload unsigned macOS app",
+    ]
+
+
+def test_macos_workflow_does_not_compile_llvm_on_intel():
+    job = yaml.safe_load(make_workflow.generate(UPSTREAM_WORKFLOW)[MACOS_YML])["jobs"]["build-for-macOS"]
+    assert job["steps"][0]["run"].splitlines() == [
+        'if [ "$(uname -m)" = arm64 ]; then brew install llvm; fi',
+        "brew install create-dmg",
+        "other",
+    ]
+    text = UPSTREAM_WORKFLOW.replace("brew install llvm create-dmg", "brew install llvm@23")
+    with pytest.raises(make_workflow.WorkflowError, match="LLVM"):
+        make_workflow.generate(text)
 
 
 def test_workflow_keeps_upstreams_own_unzip_step():
