@@ -1097,6 +1097,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 ),
                 leading: Icon(Icons.perm_identity)),
             SettingsTile(
+                title: Text('Source code (AGPL-3.0)'),
+                onPressed: (context) => launchUrlString(
+                    'https://github.com/trajis-tech/trajis-desk-engine/tree/1.5.5-trajis.6'),
+                value: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text('Modified version of RustDesk 1.5.5 by Trajis, 2026-12-25. Not an official RustDesk release.'),
+                ),
+                leading: Icon(Icons.code)),
+            SettingsTile(
               title: Text(translate("Privacy Statement")),
               onPressed: (context) =>
                   launchUrlString('https://rustdesk.com/privacy.html'),
