@@ -77,7 +77,9 @@ The `Engine smoke test` workflow takes the run ID of a finished Windows build. O
 
 The `Android smoke test` workflow takes the run ID of a finished Android build. In an emulator it checks the name, the application ID and the links, installs the app next to the official one, makes sure that a forged config is ignored, then opens a `trajisdesk://` link and controls a Linux desktop with a finger and a keyboard.
 
-The test configs in `tests/windows/` and `tests/android/` only name 127.0.0.1.
+The `Linux smoke test` and `macOS smoke test` workflows take the run ID of a finished Linux or macOS build. They package it with a test config and run it for a logged-in user, on Intel and ARM machines. Both check the enrolment, a remote session, an update that keeps the ID and settings, and removal. On Linux this includes the `.deb` next to the official package, and installing, updating and removing the `.rpm` on Fedora and openSUSE. Nobody can click on "Allow" on a test machine, so the picture of a macOS screen has to be tested on a real Mac.
+
+The test configs in `tests/` only name 127.0.0.1.
 
 ## Safety
 

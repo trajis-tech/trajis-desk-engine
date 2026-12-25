@@ -56,8 +56,8 @@ def run(*command: object, ok: bool = True, timeout: float = 300, env: dict | Non
 
 
 def engine(*args: object, exe: Path = EXE) -> str:
-    """The last line, because libraries may print warnings before it."""
-    return (run(exe, *args, ok=False, timeout=90).splitlines() or [""])[-1]
+    """The last line with text, because libraries may print warnings before it."""
+    return ([line for line in run(exe, *args, ok=False, timeout=90).splitlines() if line.strip()] or [""])[-1]
 
 
 def apt(*args: object) -> str:
@@ -111,16 +111,18 @@ def forged_config_is_ignored(package: Path, work: Path) -> None:
     folder = work / "forged/usr/share" / NAME
     raw = base64.b64decode(CONFIG_A.read_text()).replace(APP.encode(), b"TamperDesk")
     (folder / "custom.txt").write_text(base64.b64encode(raw).decode())
-    engine("--get-id", exe=folder / NAME)
-    logs = Path.home() / ".local/share/logs"
-    used = [name for name in ("TamperDesk", APP, "RustDesk") if (logs / name).is_dir()]
-    check("changed config is ignored", used == ["RustDesk"], used)
+    home = work / "forged-home"
+    home.mkdir()
+    said = run(folder / NAME, "--get-id", ok=False, timeout=90, env={"HOME": str(home)})
+    used = sorted(p.name for p in (home / ".local/share/logs").glob("*"))
+    check("changed config is ignored", used == ["RustDesk"], used or said[-500:])
 
 
 def remote_session(desktop: Desktop, out: Path) -> None:
     """A real remote session to this machine, opened the way the web page does it."""
     password = secrets.token_urlsafe(12)
-    check("password can be set", engine("--password", password) == "Done!")
+    answer = engine("--password", password)
+    check("password can be set", answer == "Done!", answer)
     listening = wait_for(lambda: f":{DIRECT_PORT} " in run("ss", "-ltn"), 60)
     check("accepts direct connections", listening)
     desktop.start("xdg-open", f"{NAME}://connect/127.0.0.1:{DIRECT_PORT}?password={password}")
@@ -146,7 +148,6 @@ def use(args: argparse.Namespace, out: Path, work: Path) -> None:
     database = work / "hbbs/db_v2.sqlite3"
     key = start_id_server(args.server, work / "hbbs", out / "hbbs.log", dict(os.environ))
     check("official ID server started", key)
-    forged_config_is_ignored(args.first, work)
 
     # The ID server asks RustDesk for new versions when it starts. From here on only the engine can.
     names = out / "dns.log"
@@ -168,6 +169,7 @@ def use(args: argparse.Namespace, out: Path, work: Path) -> None:
     device_id = wait_for(lambda: (i := engine("--get-id")).isdigit() and i, 60) or ""
     check("has an ID", device_id, device_id)
     check("idle without a connection", not processes("--cm"))
+    forged_config_is_ignored(args.first, work)  # needs the libraries that the package brought
     engine("--option", "enable-clipboard", "N")
 
     # Locked settings and enrolment

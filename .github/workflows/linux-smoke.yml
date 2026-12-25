@@ -58,6 +58,8 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy xserver-xorg-core xserver-xorg-video-dummy \
             xserver-xorg-input-libinput lightdm lightdm-gtk-greeter openbox dbus-user-session xdg-utils \
             desktop-file-utils imagemagick tcpdump rpm
+          # GitHub's image points every user who logs in to the settings folder of "runner"
+          sudo sed -i '/^XDG_/d' /etc/environment
           sudo useradd --create-home --shell /bin/bash desk
           sudo mkdir -p /etc/X11/xorg.conf.d /etc/lightdm/lightdm.conf.d
           sudo tee /etc/X11/xorg.conf.d/10-dummy.conf >/dev/null <<'CONF'
