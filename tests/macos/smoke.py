@@ -68,8 +68,12 @@ def session() -> str:
 
 
 def engine(*args: object) -> str:
-    """The last line, because libraries may print warnings before it."""
-    return (sudo(EXE, *args, ok=False, timeout=90).splitlines() or [""])[-1]
+    """The last line, because libraries may print warnings before it.
+
+    With root's own home folder. sudo keeps the one of the user on macOS, and the engine
+    then leaves settings there that belong to root, which its service cannot read any more.
+    """
+    return (sudo("-H", EXE, *args, ok=False, timeout=90).splitlines() or [""])[-1]
 
 
 def processes(program: Path, *args: str) -> dict[int, str]:
@@ -144,7 +148,8 @@ def forged_config_is_ignored(work: Path) -> None:
 def remote_session(out: Path) -> None:
     """A real remote session to this machine, opened the way the web page does it."""
     password = secrets.token_urlsafe(12)
-    check("password can be set", engine("--password", password) == "Done!")
+    answer = engine("--password", password)
+    check("password can be set", answer == "Done!", answer)
     listening = wait_for(lambda: f".{DIRECT_PORT} " in run("netstat", "-an", "-p", "tcp"), 60)
     check("accepts direct connections", listening)
     run("open", f"{NAME}://connect/127.0.0.1:{DIRECT_PORT}?password={password}")
