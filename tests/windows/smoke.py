@@ -104,12 +104,17 @@ def as_system(folder: Path, *command: object, timeout: float = 300) -> str:
     return output.read_text(encoding="utf-8", errors="replace").strip()
 
 
-def portable(build: Path, folder: Path, config: Path | str) -> Path:
-    """A package. The installer copies this folder and expects the program under the name in the config."""
+def with_our_icons(build: Path, folder: Path) -> Path:
     shutil.copytree(build, folder)
-    (folder / "rustdesk.exe").rename(folder / f"{APP}.exe")
     (folder / ASSETS / "icon.png").write_bytes(make_placeholder_icons.as_png(make_placeholder_icons.render(256)))
     shutil.copyfile(HERE.parent.parent / "assets/app.ico", folder / ASSETS / "icon.ico")
+    return folder
+
+
+def portable(build: Path, folder: Path, config: Path | str) -> Path:
+    """A package. The installer copies this folder and expects the program under the name in the config."""
+    with_our_icons(build, folder)
+    (folder / "rustdesk.exe").rename(folder / f"{APP}.exe")
     target = folder / "custom.txt"
     if isinstance(config, Path):
         shutil.copyfile(config, target)

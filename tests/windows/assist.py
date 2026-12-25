@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 from lab import check, connected_peer, finish, seen, start_api, start_id_server, wait_for  # noqa: E402
-from smoke import API_A, portable, powershell, screenshot  # noqa: E402
+from smoke import API_A, portable, powershell, screenshot, with_our_icons  # noqa: E402
 
 APP = "TrajisAssist"
 USER = "helped"
@@ -148,12 +148,13 @@ def run(engine: Path, template: Path, server: Path, out: Path) -> None:
     work.mkdir(parents=True)
     start_api(API_A)
     hbbs = work / "hbbs"
-    check("official ID server started", start_id_server(server, hbbs, out / "hbbs.log", dict(os.environ), ".exe"))
+    server_key = start_id_server(server, hbbs, out / "hbbs.log", dict(os.environ), ".exe")
+    check("official ID server started", server_key)
 
     # The file that people download
     program = DOWNLOADS / f"{APP}.exe"
     made = subprocess.run(
-        [sys.executable, KIT / "assist_package.py", "--template", template, "--engine", engine, "--upstream-version", "1.5.5",
+        [sys.executable, KIT / "assist_package.py", "--template", template, "--engine", with_our_icons(engine, work / "client"), "--upstream-version", "1.5.5",
          "--config", HERE / "test-assist.txt", "--out", program],
         capture_output=True, text=True,
     )  # fmt: skip
@@ -188,10 +189,10 @@ def run(engine: Path, template: Path, server: Path, out: Path) -> None:
     check("shows the ID", any(t.replace(" ", "") == device_id for t in texts), texts)
     check("shows a one-time password", code, texts)
 
-    # The helper connects with what they are told
+    # The helper connects with what they are told. The key in the config cannot be the one of a new server.
     helper = portable(engine, work / "helper", HERE / "test-a.txt")
     session = subprocess.Popen(
-        [helper, "--connect", device_id, "--password", code or ""], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        [helper, "--connect", f"{device_id}@127.0.0.1?key={server_key}", "--password", code or ""], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
     opened = wait_for(lambda: seen("/api/audit/conn", action="new"), 60)
     check("a helper can connect", opened, opened and opened["body"])
@@ -201,9 +202,12 @@ def run(engine: Path, template: Path, server: Path, out: Path) -> None:
     screenshot(out / "session.png")
 
     # Closing the window ends everything
-    handle = window()
-    rect = rectangle(handle) if handle else None
-    if check("the window stays open during the session", rect):
+    if check("the window stays open during the session", user32.IsWindowVisible(wintypes.HWND(handle))):
+        # The helper's window is on the same screen here and covers it.
+        user32.SetWindowPos(wintypes.HWND(handle), wintypes.HWND(-1), 0, 0, 0, 0, 3)
+        time.sleep(1)
+        screenshot(out / "session-helped.png")
+        rect = rectangle(handle)
         click(rect.right - 22, rect.top + 14)
     gone = wait_for(lambda: not processes(), 30)
     time.sleep(2)
