@@ -1,0 +1,70 @@
+name: Android smoke test
+run-name: Android smoke test of build ${{ inputs.run_id }}
+# Runs a finished "Trajis Android build" in an emulator and controls a Linux desktop with it.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run of "Trajis Android build" to test
+        required: true
+permissions:
+  contents: read
+  actions: read
+env:
+  UPSTREAM: https://github.com/rustdesk/rustdesk/releases/download/1.5.5
+  IMAGE: system-images;android-34;google_apis;x86_64
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Download the build and the official packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name rustdesk-unsigned-android-x86_64 --dir built
+          mv built/*.apk built.apk
+          curl -fsSL -o official.apk "$UPSTREAM/rustdesk-1.5.5-x86_64-signed.apk"
+          curl -fsSL -o official.deb "$UPSTREAM/rustdesk-1.5.5-x86_64.deb"
+          sha256sum --check --strict <<'SUMS'
+          45d7a83502ef6db51bb59f3e513b4ed074b88ec9fd6750a3b24c294d2fe8673b  official.apk
+          351ad84e10042e061170287ef5332c9fd8d2c8a41596441ea1fefbc452f4f26f  official.deb
+          SUMS
+      - name: Prepare the computer to be controlled
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy xvfb x11-xserver-utils xdotool ./official.deb
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --licenses >/dev/null || true
+          "$tools/sdkmanager" "platform-tools" "emulator" "build-tools;35.0.0" "$IMAGE" >/dev/null
+          echo no | "$tools/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_6
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          timeout 400 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          "$ANDROID_HOME/platform-tools/adb" shell settings put global window_animation_scale 0
+          "$ANDROID_HOME/platform-tools/adb" shell settings put system screen_off_timeout 1800000
+      - name: Use the app
+        run: python3 tests/android/smoke.py --apk built.apk --official official.apk --build-tools "$ANDROID_HOME/build-tools/35.0.0" --out smoke
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: android-smoke-${{ inputs.run_id }}
+          path: |
+            smoke
+            !smoke/work
+            emulator.log
+          retention-days: 14
