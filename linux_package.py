@@ -242,8 +242,9 @@ def build_rpm(root: Path, info: Info, work: Path, out: Path) -> Path:
     arch = RPM_ARCH[info.arch]
     spec = work / f"{PACKAGE}.spec"
     write(spec, rpm_spec(root, info))
+    # rpm 6 makes a new kind of package by default, which older systems cannot read.
     run(
-        "rpmbuild", "-bb", "--target", arch,
+        "rpmbuild", "-bb", "--target", arch, "--define", "_rpmformat 4",
         "--define", f"_topdir {work / 'rpm'}", "--define", f"package_root {root}", spec,
     )  # fmt: skip
     built = work / "rpm/RPMS" / arch / f"{PACKAGE}-{info.upstream_version}-{info.revision}.{arch}.rpm"
