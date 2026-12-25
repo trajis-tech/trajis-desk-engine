@@ -138,21 +138,38 @@ def start_peer(password: str, log: Path) -> None:
     """The computer to be controlled: the official package, reachable by address."""
     run("sudo", "systemctl", "stop", "rustdesk", ok=False)
     run("xsetroot", "-solid", "#%02x%02x%02x" % COLOUR)
+    # Written before the first start, so that it never looks for a server outside this machine.
+    options = {
+        "custom-rendezvous-server": "127.0.0.1",
+        "verification-method": "use-permanent-password",
+        "approve-mode": "password",
+        "direct-access-port": PORT,
+        "direct-server": "Y",
+    }
+    settings = "[options]\n" + "".join(f"{name} = '{value}'\n" for name, value in options.items())
+    folder = "/root/.config/rustdesk"
+    run("sudo", "mkdir", "-p", folder)
+    subprocess.run(
+        ["sudo", "tee", f"{folder}/RustDesk2.toml"], input=settings.encode(), stdout=subprocess.DEVNULL, check=True
+    )
     with log.open("wb") as f:
         subprocess.Popen(
             ["sudo", "--preserve-env=DISPLAY", "env", "XDG_SESSION_TYPE=x11", PEER, "--server"],
             stdin=subprocess.DEVNULL, stdout=f, stderr=f,
         )  # fmt: skip
-    # Settings go to the running server, which needs a moment before it answers.
-    wait_for(lambda: "Done" in run("sudo", PEER, "--password", password, ok=False), 40, 2)
-    for name, value in (
-        ("custom-rendezvous-server", "127.0.0.1"),
-        ("verification-method", "use-permanent-password"),
-        ("approve-mode", "password"),
-        ("direct-access-port", str(PORT)),
-        ("direct-server", "Y"),
-    ):
-        run("sudo", PEER, "--option", name, value, ok=False)
+    if not wait_for(lambda: "Done" in run("sudo", PEER, "--password", password, ok=False), 40, 2):
+        raise RuntimeError("the computer to control did not take the password")
+
+
+def open_link(link: str) -> float:
+    """Open a link like a web page would, and return how much of the remote desktop arrives."""
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", f"'{link}'")
+    return wait_for(lambda: (share := share_of_colour()) > 0.1 and share, 60) or share_of_colour()
+
+
+def close_app(app_id: str) -> bool:
+    adb("shell", "am", "force-stop", app_id)
+    return bool(wait_for(lambda: f"127.0.0.1:{PORT}" not in run("ss", "-tn", "state", "established"), 30))
 
 
 def listening() -> bool:
@@ -161,6 +178,31 @@ def listening() -> bool:
 
 def mouse() -> str:
     return run("xdotool", "getmouselocation")
+
+
+def control(app_id: str, link: str, out: Path) -> None:
+    # Upstream only listens for links while its connection page is open.
+    start_app(app_id)
+    wait_for(lambda: find("Connection"), 60)
+    check("the phone does not show the remote colour yet", share_of_colour() < 0.02, share_of_colour())
+    share = open_link(link)
+    picture(out, "3-session")
+    if check("a link starts a session, the picture arrives", share > 0.1, f"{share:.0%} of the screen"):
+        run("xdotool", "mousemove", "300", "300")
+        time.sleep(2)
+        before = mouse()
+
+        def moved():
+            adb("shell", "input", "swipe", 400, 900, 700, 1200, 500)
+            return mouse() != before and mouse()
+
+        check("a finger moves the remote mouse", wait_for(moved, 20), f"{before} -> {mouse()}")
+        picture(out, "4-control")
+    check("closing the app ends the session", close_app(app_id))
+    share = open_link(link)
+    picture(out, "5-cold-start")
+    check("a link also works when the app was closed", share > 0.1, f"{share:.0%} of the screen")
+    close_app(app_id)
 
 
 def use(args: argparse.Namespace, out: Path, work: Path) -> None:
@@ -217,25 +259,7 @@ def use(args: argparse.Namespace, out: Path, work: Path) -> None:
     if not check("computer to control is ready", wait_for(listening, 40)):
         return
     adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}")
-    check("the phone does not show the remote colour yet", share_of_colour() < 0.02, share_of_colour())
-    link = f"trajisdesk://connect/127.0.0.1:{PORT}?password={password}"
-    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", f"'{link}'")
-    share = wait_for(lambda: (s := share_of_colour()) > 0.1 and s, 60)
-    picture(out, "3-session")
-    if check("remote picture arrives", share, f"{share_of_colour():.0%} of the screen"):
-        run("xdotool", "mousemove", "300", "300")
-        time.sleep(2)
-        before = mouse()
-
-        def moved():
-            adb("shell", "input", "swipe", 400, 900, 700, 1200, 500)
-            return mouse() != before and mouse()
-
-        check("a finger moves the remote mouse", wait_for(moved, 20), f"{before} -> {mouse()}")
-        picture(out, "4-control")
-        adb("shell", "am", "force-stop", APP_ID)
-        gone = wait_for(lambda: f"127.0.0.1:{PORT}" not in run("ss", "-tn", "state", "established"), 30)
-        check("closing the app ends the session", gone)
+    control(APP_ID, f"trajisdesk://connect/127.0.0.1:{PORT}?password={password}", out)
 
     crashes = adb("logcat", "-d", "-b", "crash", ok=False)
     check("no crash of our app", APP_ID not in crashes, crashes[-500:] if APP_ID in crashes else "")
