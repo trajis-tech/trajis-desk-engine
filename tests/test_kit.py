@@ -30,6 +30,24 @@ pub fn read_custom_client(config: &str) {{
     const KEY: &str = "{OLD_KEY}";
 }}
 """
+WINDOWS_RS = """use crate::{
+    common::PORTABLE_APPNAME_RUNTIME_ENV_KEY,
+    custom_server::*,
+};
+pub fn get_license_from_exe_name() -> ResultType<CustomServer> {
+    let mut exe = std::env::current_exe()?.to_str().unwrap_or("").to_owned();
+    // if defined portable appname entry, replace original executable name with it.
+    if let Ok(portable_exe) = std::env::var(PORTABLE_APPNAME_RUNTIME_ENV_KEY) {
+        exe = portable_exe;
+    }
+    get_custom_server_from_string(&exe)
+}
+
+pub fn bootstrap() -> bool {
+    if let Ok(lic) = get_license_from_exe_name() {
+    }
+}
+"""
 RUNNER_RC = """            VALUE "CompanyName", "Purslane Tech Pte. Ltd." "\\0"
             VALUE "FileDescription", "RustDesk Remote Desktop" "\\0"
             VALUE "LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd." "\\0"
@@ -78,6 +96,7 @@ FILES = {
     SERVICE: MAIN_SERVICE,
     "Cargo.toml": '[package]\nname = "rustdesk"\nversion = "1.5.5"\n',
     "src/common.rs": COMMON_RS,
+    "src/platform/windows.rs": WINDOWS_RS,
     "flutter/windows/runner/Runner.rc": RUNNER_RC,
     "flutter/lib/desktop/pages/desktop_setting_page.dart": ABOUT,
 }
@@ -189,6 +208,16 @@ def test_replaces_the_config_key_but_not_the_sample(tree, cfg):
     assert text.index(OLD_KEY) < text.index("read_custom_client") < text.index(cfg.config_public_key)
 
 
+def test_the_file_name_does_not_set_the_servers(tree, cfg):
+    patch(tree, cfg)
+    text = (tree / "src/platform/windows.rs").read_text(encoding="utf-8")
+    function = text.split("pub fn get_license_from_exe_name")[1].split("\n}")[0]
+    code = [line.strip() for line in function.splitlines()[1:] if not line.strip().startswith("//")]
+    assert code == ['bail!("The servers do not come from the file name");']
+    assert text.startswith("use crate::{\n    custom_server::*,\n};\n")
+    assert "pub fn bootstrap() -> bool {\n    if let Ok(lic) = get_license_from_exe_name() {" in text
+
+
 def test_keeps_copyright_and_adds_source_link(tree, cfg):
     patch(tree, cfg)
     about = (tree / "flutter/lib/desktop/pages/desktop_setting_page.dart").read_text(encoding="utf-8")
@@ -212,6 +241,7 @@ def test_line_endings_are_preserved(tree, cfg):
     [
         ("src/common.rs", "pub fn read_custom_client(config: &str)", "pub fn load_config(config: &str)"),
         ("flutter/windows/runner/Runner.rc", '"ProductName"', '"Product"'),
+        ("src/platform/windows.rs", "get_custom_server_from_string(&exe)", "read_server(&exe)"),
         ("flutter/lib/desktop/pages/desktop_setting_page.dart", "0xFF2c8cff", "0xFF000000"),
         ("flutter/lib/models/native_model.dart", "customClientConfig: ''", "customClientConfig: x"),
         (SERVICE, 'homePath, "")', "homePath, config)"),

@@ -12,7 +12,9 @@ test-assist.txt is a config signed for the public key in engine.toml. It only na
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
+import json
 import os
 import re
 import secrets
@@ -27,13 +29,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
-from lab import check, connected_peer, finish, seen, start_api, start_id_server, wait_for  # noqa: E402
-from smoke import API_A, portable, powershell, screenshot, with_our_icons  # noqa: E402
+from lab import check, connected_peer, finish, requests, seen, start_api, start_id_server, wait_for  # noqa: E402
+from smoke import API_A, API_B, portable, powershell, screenshot, with_our_icons  # noqa: E402
 
 APP = "TrajisAssist"
 USER = "helped"
 KIT = HERE.parent.parent
 DOWNLOADS = Path(os.environ["PUBLIC"]) / "Downloads"
+SERVER_IN_LOG = re.compile(r"(?:start rendezvous mediator of|start udp:|register_pk of) ([\d.]+)")
 
 user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -146,7 +149,7 @@ def files_in(folder: Path) -> list[Path]:
 def run(engine: Path, template: Path, server: Path, out: Path) -> None:
     work = out / "work"
     work.mkdir(parents=True)
-    start_api(API_A)
+    start_api(API_A, API_B)
     hbbs = work / "hbbs"
     server_key = start_id_server(server, hbbs, out / "hbbs.log", dict(os.environ), ".exe")
     check("official ID server started", server_key)
@@ -236,15 +239,30 @@ def run(engine: Path, template: Path, server: Path, out: Path) -> None:
     check("has a new password next time", again and again != code, f"{code} {again}")
     _stop()
 
-    # Upstream reads a server from the name of the file, even when the config locks the server.
-    renamed = DOWNLOADS / f"{APP}-host=127.0.0.9,.exe"
-    shutil.copyfile(program, renamed)
-    open_as(USER, password, renamed)
-    wait_for(window, 60)
-    time.sleep(8)
-    logs = "".join(p.read_text(encoding="utf-8", errors="replace") for p in files_in(profile / f"AppData/Roaming/{APP}/log"))
-    print("a renamed file uses the server in its name:", "127.0.0.9" in logs, flush=True)
-    _stop()
+    # Upstream takes the servers from the name of the file, even when the config locks them. The name
+    # is not part of a signature, so anybody could pass on our program with a server of their own.
+    other = {"host": "127.0.0.9", "key": server_key, "api": f"http://127.0.0.1:{API_B}"}
+    coded = base64.urlsafe_b64encode(json.dumps(other).encode()).decode().rstrip("=")[::-1]
+    for what, name, original in (
+        ("a server in the name", f"{APP}-host=127.0.0.9,.exe", program),
+        ("servers in code in the name", f"{APP}-licensed-{coded}.exe", program),
+        ("a server in the name of the unpacked program", f"{APP}-host=127.0.0.9,.exe", own),
+    ):
+        renamed = original.with_name(name)
+        shutil.copyfile(original, renamed)
+        before, began = set(_log(profile)), time.monotonic()
+        open_as(USER, password, renamed)
+        wait_for(lambda: seen("/api/heartbeat", since=began), 60)
+        time.sleep(3)
+        used = {m[1] for line in _log(profile) if line not in before for m in SERVER_IN_LOG.finditer(line)}
+        ports = {r["port"] for r in requests if r["time"] >= began}
+        check(f"ignores {what}", used == {"127.0.0.1"} and ports == {API_A}, f"ID server {used}, API port {ports}")
+        _stop()
+
+
+def _log(profile: Path) -> list[str]:
+    files = files_in(profile / f"AppData/Roaming/{APP}/log")
+    return [line for p in files for line in p.read_text(encoding="utf-8", errors="replace").splitlines()]
 
 
 def _said(program: Path, *args: str) -> str:
@@ -252,8 +270,8 @@ def _said(program: Path, *args: str) -> str:
 
 
 def _stop() -> None:
-    subprocess.run(["taskkill", "/F", "/IM", f"{APP}.exe"], capture_output=True)
-    wait_for(lambda: not processes(), 20)
+    powershell(f"Get-Process {APP}* -ErrorAction SilentlyContinue | Stop-Process -Force")
+    wait_for(lambda: not powershell(f"(Get-Process {APP}* -ErrorAction SilentlyContinue).Id"), 20)
 
 
 def main() -> int:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn a pristine RustDesk release tree into the Trajis Desk engine.
 
-This script is published together with the engine. It makes four changes and
+This script is published together with the engine. It makes five changes and
 nothing else:
 
   1. the public key that verifies the signed client config (custom.txt)
@@ -9,6 +9,8 @@ nothing else:
   3. a modification notice and a source link on the About pages
   4. Android: read custom.txt from the APK, which upstream has no way to do,
      and an application ID, name, link scheme and icon of its own
+  5. Windows: the servers no longer come from the name of the file, which anyone
+     can change without breaking the signature of the program
 
 It works offline, uses only the standard library, reads no environment
 variables and accepts no secrets. Server addresses, policies and the product
@@ -220,6 +222,7 @@ def build_edits(cfg: EngineConfig, upstream_version: str, date: str) -> list[Edi
         )
     )
     edits += build_android_edits(cfg, notice, source_url)
+    edits += build_file_name_edits()
     return edits
 
 
@@ -298,6 +301,39 @@ def build_android_edits(cfg: EngineConfig, notice: str, source_url: str) -> list
                 r' +title: Text\(translate\("Privacy Statement"\)\),'
             ),
             add_mobile_notice,
+        ),
+    ]
+
+
+def build_file_name_edits() -> list[Edit]:
+    """Everything that looks for a server, key or API address asks this function first, even
+    before the locked settings of the signed config."""
+    windows = "src/platform/windows.rs"
+
+    def ignore_name(m: re.Match[str]) -> str:
+        lines = (
+            "    // Trajis: renaming the signed program must not change its servers. They come from custom.txt.",
+            '    bail!("The servers do not come from the file name");',
+        )
+        return m.group("head") + "".join(m.group("nl") + line for line in lines) + m.group("end")
+
+    return [
+        Edit(
+            windows,
+            "no servers from the file name",
+            re.compile(
+                r"(?P<head>pub fn get_license_from_exe_name\(\) -> ResultType<CustomServer> \{)"
+                r"(?P<nl>\r?\n)(?:(?!\n\}).)*?PORTABLE_APPNAME_RUNTIME_ENV_KEY(?:(?!\n\}).)*?"
+                r"\n    get_custom_server_from_string\(&exe\)(?P<end>\r?\n\})",
+                re.DOTALL,
+            ),
+            ignore_name,
+        ),
+        Edit(
+            windows,
+            "import that is no longer used",
+            re.compile(r"\n    common::PORTABLE_APPNAME_RUNTIME_ENV_KEY,\r?(?=\n)"),
+            lambda m: "",
         ),
     ]
 

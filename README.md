@@ -11,6 +11,7 @@ Each engine version is a tag such as `1.5.5-trajis.1`. A tag holds two commits: 
 | File | Change |
 |---|---|
 | `src/common.rs` | Public key that verifies the signed client config |
+| `src/platform/windows.rs` | Windows: the servers no longer come from the name of the file |
 | `flutter/windows/runner/Runner.rc` | Windows: company, product name and description of the executable |
 | `flutter/windows/runner/resources/app_icon.ico` | Windows: executable icon |
 | `flutter/lib/desktop/pages/desktop_setting_page.dart` | Modification notice and source link on the About page |
@@ -19,6 +20,8 @@ Each engine version is a tag such as `1.5.5-trajis.1`. A tag holds two commits: 
 | `flutter/android/app/build.gradle` | Android: application ID, so the app can be installed next to RustDesk |
 | `AndroidManifest.xml` | Android: app name and link scheme |
 | `ic_launcher.png`, `ic_launcher_foreground.png` | Android: launcher icon, in five sizes |
+
+RustDesk for Windows takes a server, key and API address from the name of its own file, such as `rustdesk-host=example.com.exe`, and prefers them to the signed config. A file name is not covered by the signature of a program, so anyone could pass on a signed program with a server of their own. This engine ignores the name. `--config`, which needs administrator rights, still works.
 
 It adds `flutter/assets/custom.txt`, a placeholder for the client config of the Android app.
 
@@ -51,7 +54,7 @@ python assist_package.py --template rustdesk-template-x86_64.exe --engine <compi
     --upstream-version 1.5.5 --config custom.txt --out TrajisAssist.exe
 ```
 
-The config needs `conn-type` `incoming`, `disable-installation` `Y` and the `assist_name` of `engine.toml` as `app-name`, so that it does not share settings with an installed client. Keep the file name: RustDesk also reads a server and options from it.
+The config needs `conn-type` `incoming`, `disable-installation` `Y` and the `assist_name` of `engine.toml` as `app-name`, so that it does not share settings with an installed client. Keep the file name: with `-qs-` in it, for example, the program asks for administrator rights when it starts.
 
 **Android:** the build signs the app with a throwaway key and leaves the placeholder in it, so it is a plain client without our settings. Put your config in, then align and sign the app with your own key:
 
@@ -82,7 +85,7 @@ The `app-name` in lower case has to be the `url_scheme` in `engine.toml`, otherw
 
 ## Test a build
 
-The `Engine smoke test` workflow takes the run ID of a finished Windows build. On a clean Windows machine it installs the engine with a test config, enrols it, opens a real remote session to it, swaps the config, updates and uninstalls. On a second machine it opens the program for a support session as a user without administrator rights, connects with the password on the screen, and checks that closing the window ends everything.
+The `Engine smoke test` workflow takes the run ID of a finished Windows build. On a clean Windows machine it installs the engine with a test config, enrols it, opens a real remote session to it, swaps the config, updates and uninstalls. On a second machine it opens the program for a support session as a user without administrator rights, connects with the password on the screen, and checks that closing the window ends everything and that another file name does not change the server.
 
 The `Android smoke test` workflow takes the run ID of a finished Android build. In an emulator it checks the name, the application ID and the links, installs the app next to the official one, makes sure that a forged config is ignored, then opens a `trajisdesk://` link and controls a Linux desktop with a finger and a keyboard.
 

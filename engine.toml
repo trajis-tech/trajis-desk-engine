@@ -24,4 +24,4 @@ assist_name = "TrajisAssist"
 assist_description = "Trajis Assist (modified RustDesk)"
 
 # Raise when the engine changes without a new upstream version.
-revision = 7
+revision = 8
